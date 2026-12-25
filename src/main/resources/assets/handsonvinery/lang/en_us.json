@@ -1,0 +1,23 @@
+{
+ "handsonvinery.zone.juice_input": "Juice input",
+ "handsonvinery.zone.ingredient_1": "Ingredient 1",
+ "handsonvinery.zone.ingredient_2": "Ingredient 2",
+ "handsonvinery.zone.ingredient_3": "Ingredient 3",
+ "handsonvinery.zone.wine_bottle": "Wine bottle",
+ "handsonvinery.zone.output_wine": "Finished wine",
+ "handsonvinery.zone.input": "Fruit",
+ "handsonvinery.zone.mash": "Mash / comb",
+ "handsonvinery.zone.bottle": "Bottle",
+ "handsonvinery.zone.output": "Finished product",
+ "handsonvinery.zone.crank": "Crank",
+ "handsonvinery.title.barrel": "Fermentation Barrel",
+ "handsonvinery.title.press": "Apple Press",
+ "handsonvinery.empty": "empty",
+ "handsonvinery.fluid": "Juice",
+ "handsonvinery.ferment": "Fermentation",
+ "handsonvinery.mashing": "Mashing",
+ "handsonvinery.pressing": "Pressing",
+ "handsonvinery.help.barrel": "Left: insert 1 · Right: take · Scroll/1-9: hotbar · Esc: leave",
+ "handsonvinery.help.press": "Left: insert 1 · Right: take · Scroll/1-9: hotbar · Esc: leave",
+ "handsonvinery.help.crank": "Hold left button and drag in circles to speed up"
+}
