@@ -1,0 +1,20 @@
+{
+ "handsonvinery.zone.juice_input": "Entrada de suco",
+ "handsonvinery.zone.ingredient_1": "Ingrediente 1",
+ "handsonvinery.zone.ingredient_2": "Ingrediente 2",
+ "handsonvinery.zone.ingredient_3": "Ingrediente 3",
+ "handsonvinery.zone.wine_bottle": "Garrafa de vinho",
+ "handsonvinery.zone.output_wine": "Vinho pronto",
+ "handsonvinery.zone.input": "Fruta",
+ "handsonvinery.zone.mash": "Mosto / favo",
+ "handsonvinery.zone.bottle": "Garrafa",
+ "handsonvinery.zone.output": "Produto pronto",
+ "handsonvinery.title.barrel": "Barril de Fermentação",
+ "handsonvinery.title.press": "Prensa de Maçãs",
+ "handsonvinery.empty": "vazio",
+ "handsonvinery.fluid": "Suco",
+ "handsonvinery.ferment": "Fermentação",
+ "handsonvinery.mashing": "Maceração",
+ "handsonvinery.pressing": "Prensagem",
+ "handsonvinery.blocked": "Tire o bloco de cima do barril para abrir a tampa"
+}

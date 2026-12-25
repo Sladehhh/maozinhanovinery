@@ -2,7 +2,7 @@
 
 ## Instalar
 Coloque em `mods/` (cliente e, em multiplayer, também no servidor):
-- handsonvinery-0.2.0.jar
+- handsonvinery-0.3.0.jar
 - Fabric Loader 0.16.10+ e Fabric API 0.92.12+1.20.1
 - [Let's Do] Vinery 1.4.41 (exatamente esta versão)
 - Architectury API 9.x
