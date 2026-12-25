@@ -5,20 +5,19 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
-/** Vista 3/4 da prensa (2 blocos de altura). */
-public record PressCameraController(BlockPos pos, Direction facing) implements StationFocus {
+public record PressCameraController(BlockPos pos, Direction view) implements StationFocus {
     @Override
     public Vec3d cameraPos() {
-        return StationGeometry.local(pos, facing, 1.65, 2.50, 3.00);
+        return StationGeometry.local(pos, view, 0.5, 2.10, 2.05);
     }
 
     @Override
     public Vec3d target() {
-        return StationGeometry.local(pos, facing, 0.5, 0.65, 0.1);
+        return StationGeometry.local(pos, view, 0.5, 0.60, 0.0);
     }
 
     @Override
     public double fov() {
-        return 56.0;
+        return 64.0;
     }
 }

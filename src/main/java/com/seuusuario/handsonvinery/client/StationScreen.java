@@ -2,7 +2,6 @@ package com.seuusuario.handsonvinery.client;
 
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
-import net.minecraft.block.BlockState;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.item.ItemStack;
@@ -10,16 +9,18 @@ import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
 
-/** Tela transparente: inventário para arrastar itens e gesto circular (mexer / girar). */
+/** Tela sem menus: inventário para arrastar itens e gesto circular (mexer / girar). */
 public abstract class StationScreen extends Screen {
     private static final double STEP = Math.PI / 2;
     private static final long COOLDOWN_NANOS = 100_000_000L;
     private static final int SLOT = 18;
 
+    protected final OpenStation station;
     protected final BlockPos pos;
     /** Slot do inventário preso ao cursor, ou -1. */
     private int held = -1;
@@ -29,18 +30,31 @@ public abstract class StationScreen extends Screen {
     private double accumulated;
     private long lastSent;
 
-    protected StationScreen(Text title, BlockPos pos) {
+    protected StationScreen(Text title, OpenStation station) {
         super(title);
-        this.pos = pos;
+        this.station = station;
+        this.pos = station.pos;
     }
 
-    public BlockPos pos() {
-        return pos;
+    /** Slot cujo item está sob o cursor, ou -1. */
+    protected int zoneAt(double x, double y) {
+        var items = HandsOnVineryClient.items(station);
+        if (items == null) return -1;
+        int best = -1;
+        double distance = Double.MAX_VALUE;
+        for (int slot = 0; slot < items.size(); slot++) {
+            if (items.get(slot).isEmpty()) continue;
+            Vec3d at = HandsOnVineryClient.spot(station, slot);
+            var hit = StationCameraManager.raycast(x, y, new Box(at, at).expand(0.11));
+            if (hit.isPresent() && hit.get() < distance) {
+                distance = hit.get();
+                best = slot;
+            }
+        }
+        return best;
     }
 
-    protected abstract boolean stillValid(BlockState state);
-    /** Zona sob o cursor, ou -1. */
-    protected abstract int zoneAt(double x, double y);
+    protected abstract int outputSlot();
     protected abstract boolean overMachine(double x, double y);
     /** Área onde se pode mexer / girar. */
     protected abstract boolean overWorkArea(double x, double y);
@@ -126,8 +140,7 @@ public abstract class StationScreen extends Screen {
 
     /** Solta o item arrastado sobre a máquina. */
     private void drop(double x, double y, boolean all) {
-        int zone = zoneAt(x, y);
-        if (zone >= 0 || overMachine(x, y)) send(zone, true, held, all);
+        if (overMachine(x, y)) send(-1, true, held, all); // o servidor escolhe o lugar
     }
 
     @Override
@@ -147,14 +160,9 @@ public abstract class StationScreen extends Screen {
             if (button == 0) held = -1;
             return true;
         }
-        int zone = zoneAt(x, y);
-        if (zone >= 0) {
-            send(zone, button == 0, client.player.getInventory().selectedSlot, hasShiftDown());
-            return true;
-        }
-        if (!overWorkArea(x, y)) return false;
-        if (button == 1) {
-            send(-1, false, client.player.getInventory().selectedSlot, hasShiftDown());
+        if (zoneAt(x, y) < 0 && !overWorkArea(x, y)) return false;
+        if (button == 1) { // retirar o que está sob o cursor
+            send(zoneAt(x, y), false, client.player.getInventory().selectedSlot, hasShiftDown());
             return true;
         }
         Double angle = mouseAngle(x, y);
@@ -193,8 +201,13 @@ public abstract class StationScreen extends Screen {
         if (button != 0) return true;
         if (gesture) {
             gesture = false;
-            // clique sem girar = colocar o item da mão
-            if (!moved) send(-1, true, client.player.getInventory().selectedSlot, hasShiftDown());
+            if (!moved) { // clique sem girar: pegar o resultado ou colocar o item da mão
+                int zone = zoneAt(x, y);
+                int hand = client.player.getInventory().selectedSlot;
+                boolean empty = client.player.getInventory().getStack(hand).isEmpty();
+                if (zone >= 0 && (zone == outputSlot() || empty)) send(zone, false, hand, hasShiftDown());
+                else if (!empty) send(-1, true, hand, hasShiftDown());
+            }
         } else if (held >= 0 && !overPanel(x, y)) {
             drop(x, y, hasShiftDown());
             held = -1;
@@ -213,13 +226,14 @@ public abstract class StationScreen extends Screen {
         if (held >= 0 && heldStack().isEmpty()) held = -1;
         if (player == null || client.world == null || !player.isAlive() || player.hurtTime > 0
                 || player.getEyePos().squaredDistanceTo(pos.toCenterPos()) > 36.0
-                || !stillValid(client.world.getBlockState(pos))) {
+                || !station.valid(client.world) || HandsOnVineryClient.stale(station)) {
             close();
         }
     }
 
     @Override
     public void removed() {
+        HandsOnVineryClient.closeStation(station);
         StationCameraManager.close();
     }
 
@@ -247,27 +261,26 @@ public abstract class StationScreen extends Screen {
         client.player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(slot));
     }
 
-    protected void drawHeader(DrawContext context, String helpKey) {
-        context.drawCenteredTextWithShadow(textRenderer, title, width / 2, 8, 0xFFF4E3B2);
-        context.drawCenteredTextWithShadow(textRenderer, Text.translatable(helpKey), width / 2, 20, 0xFFBBBBBB);
+    /** Pequeno indicador de progresso flutuando junto ao bloco. */
+    protected void drawBadge(DrawContext context, Vec3d anchor, int value, int max) {
+        if (value <= 0 || max <= 0) return;
+        double[] at = StationCameraManager.projectToScreen(anchor);
+        if (at == null) return;
+        String text = Math.min(100, value * 100 / max) + "%";
+        int half = textRenderer.getWidth(text) / 2 + 3;
+        int x = (int) at[0], y = (int) at[1];
+        context.fill(x - half, y - 6, x + half, y + 6, 0xA02A1A10);
+        context.drawCenteredTextWithShadow(textRenderer, text, x, y - 4, 0xFFF4E3B2);
     }
 
-    protected void drawBar(DrawContext context, int y, Text label, int value, int max, int color) {
-        int w = 90, x = 8;
-        float f = max <= 0 ? 0 : Math.min(1f, (float) value / max);
-        context.fill(x - 3, y - 3, x + w + 3, y + 19, 0xA02A1A10);
-        context.drawTextWithShadow(textRenderer, label.copy().append(" " + Math.round(f * 100) + "%"), x, y, 0xFFF4E3B2);
-        context.fill(x, y + 11, x + w, y + 16, 0xC0000000);
-        context.fill(x + 1, y + 12, x + 1 + Math.round((w - 2) * f), y + 15, color);
-    }
-
-    protected void drawZoneTooltip(DrawContext context, int mouseX, int mouseY, String zoneKey, ItemStack stack) {
-        Text text = Text.translatable(zoneKey);
-        if (stack != null) {
-            text = text.copy().append(": ").append(stack.isEmpty()
-                    ? Text.translatable("handsonvinery.empty")
-                    : Text.literal(stack.getCount() + "× ").append(stack.getName()));
+    /** Nome do item sob o cursor, depois o inventário e o item arrastado. */
+    protected void drawScreen(DrawContext context, int mouseX, int mouseY) {
+        drawInventory(context, mouseX, mouseY);
+        int zone = zoneAt(mouseX, mouseY);
+        var items = HandsOnVineryClient.items(station);
+        if (zone >= 0 && items != null && heldStack().isEmpty()) {
+            context.drawItemTooltip(textRenderer, items.get(zone), mouseX, mouseY);
         }
-        context.drawTooltip(textRenderer, text, mouseX, mouseY);
+        drawCursor(context, mouseX, mouseY);
     }
 }
