@@ -2,8 +2,6 @@ package com.seuusuario.handsonvinery.client;
 
 import com.seuusuario.handsonvinery.HandsOnVineryPackets;
 import com.seuusuario.handsonvinery.StationGeometry;
-import com.seuusuario.handsonvinery.VineryBarrelAdapter;
-import net.minecraft.block.BlockState;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
@@ -12,11 +10,6 @@ import net.minecraft.util.math.Vec3d;
 public class BarrelInteractionScreen extends StationScreen {
     BarrelInteractionScreen(OpenStation station) {
         super(Text.translatable("handsonvinery.title.barrel"), station);
-    }
-
-    @Override
-    protected boolean stillValid(BlockState state) {
-        return VineryBarrelAdapter.isBarrel(state);
     }
 
     @Override

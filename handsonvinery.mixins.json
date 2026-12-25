@@ -3,6 +3,6 @@
   "package": "com.seuusuario.handsonvinery.mixin",
   "compatibilityLevel": "JAVA_17",
   "mixins": [],
-  "client": ["CameraMixin", "GameRendererMixin", "InGameHudMixin", "ChunkRendererRegionMixin"],
+  "client": ["CameraMixin", "GameRendererMixin", "InGameHudMixin"],
   "injectors": { "defaultRequire": 1 }
 }

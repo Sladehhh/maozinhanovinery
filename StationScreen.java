@@ -2,7 +2,6 @@ package com.seuusuario.handsonvinery.client;
 
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
-import net.minecraft.block.BlockState;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.item.ItemStack;
@@ -227,7 +226,7 @@ public abstract class StationScreen extends Screen {
         if (held >= 0 && heldStack().isEmpty()) held = -1;
         if (player == null || client.world == null || !player.isAlive() || player.hurtTime > 0
                 || player.getEyePos().squaredDistanceTo(pos.toCenterPos()) > 36.0
-                || !stillValid(client.world.getBlockState(pos))) {
+                || !station.valid(client.world) || HandsOnVineryClient.stale(station)) {
             close();
         }
     }

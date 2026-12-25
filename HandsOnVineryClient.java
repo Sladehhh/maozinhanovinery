@@ -70,6 +70,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
             client.execute(() -> {
                 checkWorld(client.world);
                 BARRELS.put(snapshot.pos(), snapshot);
+                RECEIVED.put(snapshot.pos(), System.nanoTime());
             });
         });
         ClientPlayNetworking.registerGlobalReceiver(HandsOnVineryPackets.SYNC_PRESS, (client, handler, buf, sender) -> {
@@ -94,6 +95,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
             clear();
             StationCameraManager.reset();
         }));
+        ClientTickEvents.END_CLIENT_TICK.register(HandsOnVineryClient::tickStations);
         ClientTickEvents.END_CLIENT_TICK.register(HandsOnVineryClient::particles);
         WorldRenderEvents.AFTER_ENTITIES.register(HandsOnVineryClient::render);
     }
@@ -106,7 +108,6 @@ public class HandsOnVineryClient implements ClientModInitializer {
         RECEIVED.clear();
         FLYING.clear();
         OPEN.clear();
-        OpenStation.forgetAll();
     }
 
     private static void checkWorld(World world) {
@@ -133,11 +134,18 @@ public class HandsOnVineryClient implements ClientModInitializer {
         boolean front = toPlayer.x * facing.getOffsetX() + toPlayer.z * facing.getOffsetZ() >= 0;
         Direction view = front ? facing : facing.getOpposite();
 
+        // em cima do bloco o jogador cairia para dentro dele
+        Box space = new Box(pos).stretch(0, barrel ? 0.2 : 1.2, 0);
+        if (client.player.getY() > pos.getY() + 0.4 && client.player.getBoundingBox().intersects(space)) {
+            client.player.sendMessage(Text.translatable("handsonvinery.standing"), true);
+            return;
+        }
+
         OpenStation old = OPEN.remove(pos);
-        if (old != null) old.restore(client);
-        OpenStation station = new OpenStation(pos, barrel, facing, view);
+        if (old != null) old.restore(client.world);
+        OpenStation station = new OpenStation(client.world, pos, barrel, facing, view);
         OPEN.put(station.pos, station);
-        station.hide(client);
+        station.sound(client, true);
         client.player.swingHand(Hand.MAIN_HAND);
 
         if (barrel) {
@@ -147,6 +155,24 @@ public class HandsOnVineryClient implements ClientModInitializer {
             StationCameraManager.open(new PressCameraController(pos, view));
             client.setScreen(new PressInteractionScreen(station));
         }
+    }
+
+    /** Mudanças de bloco só aqui, fora do desenho do mundo. */
+    private static void tickStations(MinecraftClient client) {
+        if (client.world == null || client.world != lastWorld) return;
+        for (Iterator<OpenStation> it = OPEN.values().iterator(); it.hasNext(); ) {
+            OpenStation station = it.next();
+            if (!station.valid(client.world) || !station.update(client.world)) {
+                station.restore(client.world);
+                it.remove();
+            }
+        }
+    }
+
+    /** O servidor sincroniza a cada segundo; silêncio longo = o bloco não existe mais. */
+    static boolean stale(OpenStation station) {
+        long last = Math.max(RECEIVED.getOrDefault(station.pos, 0L), station.opened);
+        return System.nanoTime() - last > 4_000_000_000L;
     }
 
     static void closeStation(OpenStation station) {
@@ -225,8 +251,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
 
         for (var snapshot : PRESSES.values()) {
             BlockPos pos = snapshot.pos();
-            BlockState block = world.getBlockState(pos);
-            if (!OPEN.containsKey(pos) || !near(eye, pos) || !ApplePressAdapter.isPress(block)) continue;
+            if (!OPEN.containsKey(pos) || !near(eye, pos)) continue;
             Direction facing = OPEN.get(pos).view;
             var s = snapshot.state();
             double u = 0.4 + world.random.nextDouble() * 0.2;
@@ -257,13 +282,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
         matrices.push();
         matrices.translate(-camera.x, -camera.y, -camera.z);
 
-        for (Iterator<OpenStation> it = OPEN.values().iterator(); it.hasNext(); ) {
-            OpenStation station = it.next();
-            if (!station.matches(world.getBlockState(station.pos)) || !station.update(client)) {
-                station.restore(client);
-                it.remove();
-                continue;
-            }
+        for (OpenStation station : OPEN.values()) {
             BlockPos pos = station.pos;
             if (station.barrel) {
                 renderBarrel(client, station, matrices, consumers,

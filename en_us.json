@@ -16,5 +16,6 @@
  "handsonvinery.ferment": "Fermentation",
  "handsonvinery.mashing": "Mashing",
  "handsonvinery.pressing": "Pressing",
- "handsonvinery.blocked": "Free the block above the barrel to open the lid"
+ "handsonvinery.blocked": "Free the block above the barrel to open the lid",
+ "handsonvinery.standing": "Step off the block to open it"
 }
