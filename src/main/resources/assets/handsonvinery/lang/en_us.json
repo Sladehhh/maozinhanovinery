@@ -9,7 +9,6 @@
  "handsonvinery.zone.mash": "Mash / comb",
  "handsonvinery.zone.bottle": "Bottle",
  "handsonvinery.zone.output": "Finished product",
- "handsonvinery.zone.crank": "Crank",
  "handsonvinery.title.barrel": "Fermentation Barrel",
  "handsonvinery.title.press": "Apple Press",
  "handsonvinery.empty": "empty",
@@ -17,7 +16,8 @@
  "handsonvinery.ferment": "Fermentation",
  "handsonvinery.mashing": "Mashing",
  "handsonvinery.pressing": "Pressing",
- "handsonvinery.help.barrel": "Left: insert 1 · Right: take · Scroll/1-9: hotbar · Esc: leave",
- "handsonvinery.help.press": "Left: insert 1 · Right: take · Scroll/1-9: hotbar · Esc: leave",
- "handsonvinery.help.crank": "Hold left button and drag in circles to speed up"
+ "handsonvinery.help.barrel": "Drag items from your inventory · Shift: whole stack · Circle the liquid to stir",
+ "handsonvinery.help.press": "Drag items from your inventory · Shift: whole stack · Circle the press to squeeze",
+ "handsonvinery.help.blocked": "Barrel is covered: free the block above to stir",
+ "handsonvinery.zone.liquid": "Inside the barrel"
 }

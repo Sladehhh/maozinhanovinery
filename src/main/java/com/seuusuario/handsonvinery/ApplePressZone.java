@@ -8,8 +8,7 @@ public enum ApplePressZone {
     INPUT(ApplePressAdapter.SLOT_INPUT, 0.25, 1.00, 0.33, 0.75, 1.32, 0.46),
     MASH(ApplePressAdapter.SLOT_MASH, 0.25, 0.58, 0.37, 0.75, 0.95, 0.48),
     BOTTLE(ApplePressAdapter.SLOT_BOTTLE, 0.13, 0.08, 0.34, 0.46, 0.44, 0.52),
-    OUTPUT(ApplePressAdapter.SLOT_OUTPUT, 0.54, 0.08, 0.34, 0.87, 0.44, 0.52),
-    CRANK(-1, 0.14, 1.86, -0.36, 0.86, 2.06, 0.36);
+    OUTPUT(ApplePressAdapter.SLOT_OUTPUT, 0.54, 0.08, 0.34, 0.87, 0.44, 0.52);
 
     public final int slot;
     private final double u0, y0, w0, u1, y1, w1;

@@ -19,6 +19,8 @@ public final class HandsOnVineryPackets {
     public static final Identifier ZONE_CLICK = id("zone_click");
     public static final Identifier PRESS_ZONE_CLICK = id("press_zone_click");
     public static final Identifier PRESS_CRANK = id("press_crank");
+    public static final Identifier STIR = id("stir");
+    public static final Identifier FLY = id("fly");
 
     public record BarrelSnapshot(BlockPos pos, List<ItemStack> items, VineryBarrelStateReader.State state) {
         public static BarrelSnapshot read(PacketByteBuf buf) {
@@ -58,6 +60,16 @@ public final class HandsOnVineryPackets {
         buf.writeVarInt(s.time());
         buf.writeVarInt(s.maxTime());
         ServerPlayNetworking.send(player, SYNC_BARREL, buf);
+    }
+
+    /** Animação do item voando para dentro da estação. */
+    public static void sendFly(ServerPlayerEntity player, BlockPos pos, boolean barrel, int zone, ItemStack stack) {
+        PacketByteBuf buf = PacketByteBufs.create();
+        buf.writeBlockPos(pos);
+        buf.writeBoolean(barrel);
+        buf.writeVarInt(zone);
+        buf.writeItemStack(stack);
+        ServerPlayNetworking.send(player, FLY, buf);
     }
 
     public static void sendPress(ServerPlayerEntity player, BlockEntity be) {

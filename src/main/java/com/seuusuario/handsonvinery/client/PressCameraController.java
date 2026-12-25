@@ -9,12 +9,12 @@ import net.minecraft.util.math.Vec3d;
 public record PressCameraController(BlockPos pos, Direction facing) implements StationFocus {
     @Override
     public Vec3d cameraPos() {
-        return StationGeometry.local(pos, facing, 1.65, 2.55, 2.90);
+        return StationGeometry.local(pos, facing, 1.65, 2.50, 3.00);
     }
 
     @Override
     public Vec3d target() {
-        return StationGeometry.local(pos, facing, 0.5, 1.12, 0.1);
+        return StationGeometry.local(pos, facing, 0.5, 0.65, 0.1);
     }
 
     @Override

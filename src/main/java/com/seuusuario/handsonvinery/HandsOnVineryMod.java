@@ -9,9 +9,12 @@ import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.block.entity.BlockEntityTicker;
+import net.minecraft.block.entity.BlockEntityType;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
+import net.minecraft.network.PacketByteBuf;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -30,6 +33,7 @@ import java.util.function.Consumer;
 public class HandsOnVineryMod implements ModInitializer {
     public static final String MOD_ID = "handsonvinery";
     private static final int CRANK_BONUS_TICKS = 12;
+    private static final int STIR_BONUS_TICKS = 6;
     private static final long CRANK_COOLDOWN_NANOS = 95_000_000L;
     private static final double REACH_SQUARED = 36.0;
 
@@ -70,21 +74,28 @@ public class HandsOnVineryMod implements ModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(this::tick);
 
         ServerPlayNetworking.registerGlobalReceiver(HandsOnVineryPackets.ZONE_CLICK, (server, player, handler, buf, sender) -> {
-            BlockPos pos = buf.readBlockPos();
-            int zone = buf.readVarInt();
-            boolean insert = buf.readBoolean();
-            server.execute(() -> handleBarrelClick(player, pos, zone, insert));
+            Click click = Click.read(buf);
+            server.execute(() -> handleBarrelClick(player, click));
         });
         ServerPlayNetworking.registerGlobalReceiver(HandsOnVineryPackets.PRESS_ZONE_CLICK, (server, player, handler, buf, sender) -> {
-            BlockPos pos = buf.readBlockPos();
-            int zone = buf.readVarInt();
-            boolean insert = buf.readBoolean();
-            server.execute(() -> handlePressClick(player, pos, zone, insert));
+            Click click = Click.read(buf);
+            server.execute(() -> handlePressClick(player, click));
         });
         ServerPlayNetworking.registerGlobalReceiver(HandsOnVineryPackets.PRESS_CRANK, (server, player, handler, buf, sender) -> {
             BlockPos pos = buf.readBlockPos();
             server.execute(() -> handlePressCrank(player, pos));
         });
+        ServerPlayNetworking.registerGlobalReceiver(HandsOnVineryPackets.STIR, (server, player, handler, buf, sender) -> {
+            BlockPos pos = buf.readBlockPos();
+            server.execute(() -> handleStir(player, pos));
+        });
+    }
+
+    /** zone = -1: o servidor escolhe o lugar certo para o item. */
+    private record Click(BlockPos pos, int zone, boolean insert, int invSlot, boolean all) {
+        static Click read(PacketByteBuf buf) {
+            return new Click(buf.readBlockPos(), buf.readVarInt(), buf.readBoolean(), buf.readVarInt(), buf.readBoolean());
+        }
     }
 
     private static boolean isStation(BlockEntity be) {
@@ -127,36 +138,96 @@ public class HandsOnVineryMod implements ModInitializer {
                 && player.canModifyBlocks();
     }
 
-    private void handleBarrelClick(ServerPlayerEntity player, BlockPos pos, int ordinal, boolean insert) {
-        if (ordinal < 0 || ordinal >= BarrelZone.values().length || !canReach(player, pos)) return;
+    private void handleBarrelClick(ServerPlayerEntity player, Click click) {
+        BlockPos pos = click.pos();
+        if (click.zone() < -1 || click.zone() >= BarrelZone.values().length || !canReach(player, pos)) return;
         ServerWorld world = player.getServerWorld();
         if (!(world.getBlockEntity(pos) instanceof FermentationBarrelBlockEntity be)) return;
-        BarrelZone zone = BarrelZone.values()[ordinal];
         Inventory inv = (Inventory) be;
-        boolean changed;
-        if (!insert || zone == BarrelZone.OUTPUT_WINE) {
-            changed = extract(player, inv, zone.slot);
-        } else {
-            changed = VineryBarrelAdapter.canInsert(world, inv, zone, player.getMainHandStack(), VineryBarrelStateReader.read(be))
-                    && insertOne(player, inv, zone.slot);
+        BarrelZone zone = click.zone() < 0 ? null : BarrelZone.values()[click.zone()];
+
+        if (!click.insert() || zone == BarrelZone.OUTPUT_WINE) {
+            if (zone == null) { // retirar do líquido: o último ingrediente colocado
+                for (int slot = 3; slot >= 1 && zone == null; slot--) {
+                    if (!inv.getStack(slot).isEmpty()) zone = BarrelZone.values()[slot];
+                }
+                if (zone == null) return;
+            }
+            finish(be, extract(player, inv, zone.slot, click.all()), SoundEvents.ENTITY_ITEM_PICKUP);
+            return;
         }
-        finish(be, changed, insert ? SoundEvents.ITEM_BOTTLE_EMPTY : SoundEvents.ENTITY_ITEM_PICKUP);
+
+        if (click.invSlot() < 0 || click.invSlot() >= 36) return;
+        ItemStack source = player.getInventory().getStack(click.invSlot());
+        if (source.isEmpty()) return;
+        VineryBarrelStateReader.State state = VineryBarrelStateReader.read(be);
+        if (zone == null) zone = routeBarrel(world, inv, source, state);
+        if (zone == null) return;
+
+        ItemStack shown = source.copyWithCount(1);
+        int limit = click.all() ? source.getCount() : 1;
+        int moved = 0;
+        while (moved < limit && VineryBarrelAdapter.canInsert(world, inv, zone, shown, state)
+                && moveOne(player, source, inv, zone.slot)) {
+            moved++;
+        }
+        if (moved > 0) fly(be, true, zone.ordinal(), shown);
+        finish(be, moved > 0, SoundEvents.ITEM_BOTTLE_EMPTY);
     }
 
-    private void handlePressClick(ServerPlayerEntity player, BlockPos pos, int ordinal, boolean insert) {
-        if (ordinal < 0 || ordinal >= ApplePressZone.values().length || !canReach(player, pos)) return;
+    /** Prefere completar uma pilha igual; senão usa o primeiro espaço vazio. */
+    private static BarrelZone routeBarrel(ServerWorld world, Inventory inv, ItemStack stack,
+                                          VineryBarrelStateReader.State state) {
+        for (boolean empty : new boolean[]{false, true}) {
+            for (BarrelZone zone : BarrelZone.values()) {
+                if (zone == BarrelZone.OUTPUT_WINE) continue;
+                ItemStack current = inv.getStack(zone.slot);
+                boolean fits = empty ? current.isEmpty()
+                        : ItemStack.canCombine(current, stack) && current.getCount() < current.getMaxCount();
+                if (fits && VineryBarrelAdapter.canInsert(world, inv, zone, stack, state)) return zone;
+            }
+        }
+        return null;
+    }
+
+    private void handlePressClick(ServerPlayerEntity player, Click click) {
+        BlockPos pos = click.pos();
+        if (click.zone() < -1 || click.zone() >= ApplePressZone.values().length || !canReach(player, pos)) return;
         ServerWorld world = player.getServerWorld();
         if (!(world.getBlockEntity(pos) instanceof ApplePressBlockEntity be)) return;
-        ApplePressZone zone = ApplePressZone.values()[ordinal];
-        if (zone == ApplePressZone.CRANK) return;
         Inventory inv = (Inventory) be;
-        boolean changed;
-        if (!insert || zone == ApplePressZone.OUTPUT) {
-            changed = extract(player, inv, zone.slot);
-        } else {
-            changed = ApplePressAdapter.canInsert(world, zone, player.getMainHandStack()) && insertOne(player, inv, zone.slot);
+        ApplePressZone zone = click.zone() < 0 ? null : ApplePressZone.values()[click.zone()];
+
+        if (!click.insert() || zone == ApplePressZone.OUTPUT) {
+            if (zone != null) finish(be, extract(player, inv, zone.slot, click.all()), SoundEvents.ENTITY_ITEM_PICKUP);
+            return;
         }
-        finish(be, changed, insert ? SoundEvents.ENTITY_ITEM_FRAME_ADD_ITEM : SoundEvents.ENTITY_ITEM_PICKUP);
+
+        if (click.invSlot() < 0 || click.invSlot() >= 36) return;
+        ItemStack source = player.getInventory().getStack(click.invSlot());
+        if (source.isEmpty()) return;
+        if (zone == null) {
+            for (ApplePressZone candidate : ApplePressZone.values()) {
+                if (ApplePressAdapter.canInsert(world, candidate, source)) {
+                    zone = candidate;
+                    break;
+                }
+            }
+        }
+        if (zone == null || !ApplePressAdapter.canInsert(world, zone, source)) return;
+
+        ItemStack shown = source.copyWithCount(1);
+        int limit = click.all() ? source.getCount() : 1;
+        int moved = 0;
+        while (moved < limit && moveOne(player, source, inv, zone.slot)) moved++;
+        if (moved > 0) fly(be, false, zone.ordinal(), shown);
+        finish(be, moved > 0, SoundEvents.ENTITY_ITEM_FRAME_ADD_ITEM);
+    }
+
+    private static void fly(BlockEntity be, boolean barrel, int zone, ItemStack stack) {
+        for (ServerPlayerEntity player : PlayerLookup.tracking(be)) {
+            HandsOnVineryPackets.sendFly(player, be.getPos(), barrel, zone, stack);
+        }
     }
 
     private static void finish(BlockEntity be, boolean changed, SoundEvent sound) {
@@ -168,44 +239,68 @@ public class HandsOnVineryMod implements ModInitializer {
         syncAll(be);
     }
 
-    private static boolean extract(PlayerEntity player, Inventory inv, int slot) {
+    private static boolean extract(PlayerEntity player, Inventory inv, int slot, boolean all) {
         if (inv.getStack(slot).isEmpty()) return false;
-        ItemStack removed = inv.removeStack(slot);
+        ItemStack removed = all ? inv.removeStack(slot) : inv.removeStack(slot, 1);
         player.getInventory().offerOrDrop(removed);
         return true;
     }
 
-    private static boolean insertOne(PlayerEntity player, Inventory inv, int slot) {
-        ItemStack held = player.getMainHandStack();
-        if (held.isEmpty()) return false;
+    private static boolean moveOne(PlayerEntity player, ItemStack source, Inventory inv, int slot) {
+        if (source.isEmpty()) return false;
         ItemStack current = inv.getStack(slot);
         ItemStack next;
         if (current.isEmpty()) {
-            next = held.copyWithCount(1);
-        } else if (ItemStack.canCombine(current, held) && current.getCount() < current.getMaxCount()) {
+            next = source.copyWithCount(1);
+        } else if (ItemStack.canCombine(current, source) && current.getCount() < current.getMaxCount()) {
             next = current.copyWithCount(current.getCount() + 1);
         } else {
             return false;
         }
         inv.setStack(slot, next);
-        if (!player.getAbilities().creativeMode) held.decrement(1);
+        if (!player.getAbilities().creativeMode) source.decrement(1);
         return true;
     }
 
-    private void handlePressCrank(ServerPlayerEntity player, BlockPos pos) {
-        if (!canReach(player, pos)) return;
+    private boolean cooldown(ServerPlayerEntity player) {
         long now = System.nanoTime();
         Long last = lastCrank.get(player.getUuid());
-        if (last != null && now - last < CRANK_COOLDOWN_NANOS) return;
+        if (last != null && now - last < CRANK_COOLDOWN_NANOS) return true;
+        lastCrank.put(player.getUuid(), now);
+        return false;
+    }
+
+    /** Executa um tick extra usando o ticker do próprio bloco. */
+    @SuppressWarnings("unchecked")
+    private static <T extends BlockEntity> void extraTick(ServerWorld world, T be) {
+        BlockState state = world.getBlockState(be.getPos());
+        BlockEntityTicker<T> ticker = state.getBlockEntityTicker(world, (BlockEntityType<T>) be.getType());
+        if (ticker != null) ticker.tick(world, be.getPos(), state, be);
+    }
+
+    private void handlePressCrank(ServerPlayerEntity player, BlockPos pos) {
+        if (!canReach(player, pos) || cooldown(player)) return;
         ServerWorld world = player.getServerWorld();
         if (!(world.getBlockEntity(pos) instanceof ApplePressBlockEntity be)) return;
-        lastCrank.put(player.getUuid(), now);
         for (int i = 0; i < CRANK_BONUS_TICKS; i++) {
             VineryPressStateReader.State state = VineryPressStateReader.read(be);
             if (state.progress1() <= 0 && state.progress2() <= 0) break;
-            be.tick(world, pos, world.getBlockState(pos), be);
+            extraTick(world, be);
         }
         world.playSound(null, pos, SoundEvents.BLOCK_WOOD_HIT, SoundCategory.BLOCKS, 0.6f, 0.7f);
+        world.playSound(null, pos, SoundEvents.BLOCK_HONEY_BLOCK_BREAK, SoundCategory.BLOCKS, 0.4f, 1.1f);
+        syncAll(be);
+    }
+
+    private void handleStir(ServerPlayerEntity player, BlockPos pos) {
+        if (!canReach(player, pos) || cooldown(player)) return;
+        ServerWorld world = player.getServerWorld();
+        if (!(world.getBlockEntity(pos) instanceof FermentationBarrelBlockEntity be)) return;
+        for (int i = 0; i < STIR_BONUS_TICKS; i++) {
+            if (VineryBarrelStateReader.read(be).time() <= 0) break;
+            extraTick(world, be);
+        }
+        world.playSound(null, pos, SoundEvents.ENTITY_GENERIC_SPLASH, SoundCategory.BLOCKS, 0.15f, 1.4f);
         syncAll(be);
     }
 }

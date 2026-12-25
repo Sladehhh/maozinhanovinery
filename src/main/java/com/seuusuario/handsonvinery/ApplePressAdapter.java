@@ -35,7 +35,7 @@ public final class ApplePressAdapter {
             case INPUT -> matches(world, RecipeTypesRegistry.APPLE_PRESS_MASHING_RECIPE_TYPE.get(), stack);
             case MASH -> matches(world, RecipeTypesRegistry.APPLE_PRESS_FERMENTING_RECIPE_TYPE.get(), stack);
             case BOTTLE -> VineryBarrelAdapter.isWineBottle(stack);
-            case OUTPUT, CRANK -> false;
+            case OUTPUT -> false;
         };
     }
 
