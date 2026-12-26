@@ -2,7 +2,7 @@
 
 ## Instalar
 Coloque em `mods/` (cliente e, em multiplayer, também no servidor):
-- handsonvinery-0.6.0.jar
+- handsonvinery-0.8.0.jar
 - Fabric Loader 0.16.10+ e Fabric API 0.92.12+1.20.1
 - [Let's Do] Vinery 1.4.41 (exatamente esta versão)
 - Architectury API 9.x
@@ -12,6 +12,10 @@ Clique direito no barril ou na prensa (sem Shift). Arraste itens do inventário 
 (ou clique no item e depois no destino). Shift coloca ou retira a pilha toda; Shift+clique no
 inventário envia direto para o lugar certo. Clique direito retira. Segure o botão esquerdo e gire
 sobre o líquido (barril) ou a prensa para acelerar. Scroll/1-9 troca a hotbar, Esc sai.
+
+## Ligar e desligar
+Com o Mod Menu instalado: Mods → Hands-On Vinery → botão de configuração. A escolha fica em
+`config/handsonvinery.txt`. Desligado, o barril e a prensa abrem os menus normais do Vinery.
 
 ## Compilar
 JDK 17: `./gradlew build` → `build/libs/`

@@ -3,12 +3,13 @@ plugins {
     id 'java'
 }
 
-version = '0.6.0'
+version = '0.8.0'
 group = 'com.seuusuario'
 base { archivesName = 'handsonvinery' }
 
 repositories {
     maven { url = 'https://api.modrinth.com/maven'; content { includeGroup 'maven.modrinth' } }
+    maven { url = 'https://maven.terraformersmc.com/releases/'; content { includeGroup 'com.terraformersmc' } }
 }
 
 dependencies {
@@ -18,6 +19,8 @@ dependencies {
     modImplementation 'net.fabricmc.fabric-api:fabric-api:0.92.12+1.20.1' 
     modImplementation 'maven.modrinth:1DWmBJVA:Xv8zHKzi'
     modImplementation 'maven.modrinth:lhGA9TYQ:whUFAS71'
+    // só para compilar o botão de ligar/desligar; o jogo funciona sem o Mod Menu
+    modCompileOnly('com.terraformersmc:modmenu:7.2.2') { transitive = false }
 }
 
 processResources {
