@@ -2,6 +2,7 @@ package com.seuusuario.handsonvinery;
 
 import net.minecraft.block.BlockState;
 import net.minecraft.inventory.Inventory;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.recipe.Recipe;
 import net.minecraft.registry.Registries;
@@ -27,6 +28,27 @@ public final class VineryBarrelAdapter {
 
     public static boolean isWineBottle(ItemStack stack) {
         return Registries.ITEM.getId(stack.getItem()).equals(WINE_BOTTLE);
+    }
+
+    /** Ingredientes em garrafa se dissolvem na bebida. */
+    public static boolean isBottle(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        if (JuiceUtil.isJuice(stack)) return true;
+        String path = Registries.ITEM.getId(stack.getItem()).getPath();
+        return path.contains("bottle") || path.contains("juice") || path.contains("wine")
+                || path.contains("cider") || path.contains("mead") || path.equals("potion");
+    }
+
+    /** O item de suco que produz este tipo de líquido, preferindo o do Vinery. */
+    public static ItemStack juiceFor(String type) {
+        ItemStack found = ItemStack.EMPTY;
+        for (Item item : Registries.ITEM) {
+            ItemStack stack = new ItemStack(item);
+            if (!JuiceUtil.isJuice(stack) || !type.equals(JuiceUtil.getJuiceType(stack))) continue;
+            if (Registries.ITEM.getId(item).getNamespace().equals("vinery")) return stack;
+            found = stack;
+        }
+        return found;
     }
 
     public static boolean canInsert(World world, Inventory inv, BarrelZone zone, ItemStack stack,

@@ -5,19 +5,23 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
-public record BarrelCameraController(BlockPos pos, Direction view) implements StationFocus {
+/**
+ * Teleobjetiva de frente, pela direita e de cima, no estilo do Hands-On Delight.
+ * room &lt; 1 aproxima a câmera (há uma parede) e abre o ângulo para manter o enquadramento.
+ */
+public record BarrelCameraController(BlockPos pos, Direction view, double room) implements StationFocus {
     @Override
     public Vec3d cameraPos() {
-        return StationGeometry.local(pos, view, 0.5, 2.55, 0.95);
+        return target().lerp(StationGeometry.local(pos, view, 1.3, 3.31, 2.15), room);
     }
 
     @Override
     public Vec3d target() {
-        return StationGeometry.local(pos, view, 0.5, 0.68, 0.06);
+        return StationGeometry.local(pos, view, 0.5, 0.52, 0.05);
     }
 
     @Override
     public double fov() {
-        return 56.0;
+        return Math.toDegrees(2 * Math.atan(Math.tan(Math.toRadians(30.0 / 2)) / room));
     }
 }

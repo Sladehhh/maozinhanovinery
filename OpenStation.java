@@ -18,7 +18,7 @@ import net.minecraft.world.World;
  */
 public final class OpenStation {
     private static final int FLAGS = Block.NOTIFY_LISTENERS | Block.FORCE_STATE;
-    private static final float LIFT_NANOS = 450_000_000f;
+    private static final float LIFT_NANOS = 420_000_000f;
     private static final float CLOSE_NANOS = 300_000_000f;
     private static final long LINGER_NANOS = 250_000_000L;
 
@@ -29,6 +29,14 @@ public final class OpenStation {
     final Direction view;
     /** 0 = tampa da prensa retirada, 1 = descida sobre a fruta. */
     float plate;
+    /** Ingredientes soltos dentro do bloco. */
+    final ItemPhysics physics;
+    /** Falso até os itens que já estavam lá serem colocados. */
+    boolean filled;
+    float lastAngle;
+    /** Altura atual do líquido (sobe aos poucos), ou -1 se seco. */
+    double level = -1;
+    long lastPhysics = System.nanoTime();
 
     private BlockState original;
     private BlockState originalUpper;
@@ -40,6 +48,8 @@ public final class OpenStation {
 
     OpenStation(World world, BlockPos pos, boolean barrel, Direction facing, Direction view) {
         this.pos = pos.toImmutable();
+        this.physics = barrel ? new ItemPhysics(0.375, 0.4375, 3 / 16.0, 1.0)
+                : new ItemPhysics(0.215, 0.215, 0.625, 1.0);
         this.barrel = barrel;
         this.facing = facing;
         this.view = view;

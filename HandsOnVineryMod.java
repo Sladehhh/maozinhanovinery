@@ -22,6 +22,8 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvent;
 import net.minecraft.sound.SoundEvents;
+import net.minecraft.text.Text;
+import net.satisfy.vinery.platform.PlatformHelper;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.math.BlockPos;
 import net.satisfy.vinery.core.block.entity.ApplePressBlockEntity;
@@ -147,7 +149,15 @@ public class HandsOnVineryMod implements ModInitializer {
         BarrelZone zone = click.zone() < 0 ? null : BarrelZone.values()[click.zone()];
 
         if (!click.insert() || zone == BarrelZone.OUTPUT_WINE) {
-            if (zone == null) { // retirar do líquido: o último ingrediente colocado
+            if (zone == null) { // clique na bebida
+                // primeiro as garrafas dissolvidas, depois o suco
+                for (int slot = 3; slot >= 1 && zone == null; slot--) {
+                    if (VineryBarrelAdapter.isBottle(inv.getStack(slot))) zone = BarrelZone.values()[slot];
+                }
+                if (zone == null && be.getFluidLevel() > 0) {
+                    finish(be, takeJuice(player, be, inv, click.all()), SoundEvents.ITEM_BOTTLE_FILL);
+                    return;
+                }
                 for (int slot = 3; slot >= 1 && zone == null; slot--) {
                     if (!inv.getStack(slot).isEmpty()) zone = BarrelZone.values()[slot];
                 }
@@ -173,6 +183,40 @@ public class HandsOnVineryMod implements ModInitializer {
         }
         if (moved > 0) fly(be, true, zone.ordinal(), shown);
         finish(be, moved > 0, SoundEvents.ITEM_BOTTLE_EMPTY);
+    }
+
+    /**
+     * Desfaz a dissolução: cada garrafa vazia volta a ser uma garrafa de suco.
+     * Usa primeiro a garrafa que o barril guardou, depois as do inventário.
+     */
+    private boolean takeJuice(ServerPlayerEntity player, FermentationBarrelBlockEntity be, Inventory inv,
+                              boolean all) {
+        int amount = PlatformHelper.getMaxFluidIncrease();
+        ItemStack juice = VineryBarrelAdapter.juiceFor(be.getJuiceType());
+        if (amount <= 0 || juice.isEmpty() || be.getFluidLevel() < amount) {
+            player.sendMessage(Text.translatable("handsonvinery.no_juice"), true);
+            return false;
+        }
+        boolean taken = false;
+        do {
+            ItemStack empty = inv.getStack(VineryBarrelAdapter.SLOT_BOTTLE);
+            if (!VineryBarrelAdapter.isWineBottle(empty)) {
+                empty = ItemStack.EMPTY;
+                for (int i = 0; i < player.getInventory().size() && empty.isEmpty(); i++) {
+                    ItemStack candidate = player.getInventory().getStack(i);
+                    if (VineryBarrelAdapter.isWineBottle(candidate)) empty = candidate;
+                }
+            }
+            if (empty.isEmpty() && !player.getAbilities().creativeMode) {
+                if (!taken) player.sendMessage(Text.translatable("handsonvinery.need_bottle"), true);
+                break;
+            }
+            if (!empty.isEmpty() && !player.getAbilities().creativeMode) empty.decrement(1);
+            be.setFluidLevel(be.getFluidLevel() - amount);
+            player.getInventory().offerOrDrop(juice.copy());
+            taken = true;
+        } while (all && be.getFluidLevel() >= amount);
+        return taken;
     }
 
     /** Prefere completar uma pilha igual; senão usa o primeiro espaço vazio. */

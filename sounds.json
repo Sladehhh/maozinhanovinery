@@ -1,0 +1,34 @@
+{
+ "plop": {
+  "sounds": [
+   "handsonvinery:plop1",
+   "handsonvinery:plop2",
+   "handsonvinery:plop3"
+  ]
+ },
+ "stir": {
+  "sounds": [
+   "handsonvinery:stir"
+  ]
+ },
+ "blub": {
+  "sounds": [
+   "handsonvinery:blub1",
+   "handsonvinery:blub2",
+   "handsonvinery:blub3",
+   "handsonvinery:blub4"
+  ]
+ },
+ "scoop": {
+  "sounds": [
+   "handsonvinery:scoop1",
+   "handsonvinery:scoop2"
+  ]
+ },
+ "pour": {
+  "sounds": [
+   "handsonvinery:pour1",
+   "handsonvinery:pour2"
+  ]
+ }
+}

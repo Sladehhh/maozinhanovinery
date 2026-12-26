@@ -38,20 +38,21 @@ public abstract class StationScreen extends Screen {
 
     /** Slot cujo item está sob o cursor, ou -1. */
     protected int zoneAt(double x, double y) {
-        var items = HandsOnVineryClient.items(station);
-        if (items == null) return -1;
         int best = -1;
         double distance = Double.MAX_VALUE;
-        for (int slot = 0; slot < items.size(); slot++) {
-            if (items.get(slot).isEmpty()) continue;
-            Vec3d at = HandsOnVineryClient.spot(station, slot);
-            var hit = StationCameraManager.raycast(x, y, new Box(at, at).expand(0.11));
+        for (var target : HandsOnVineryClient.targets(station)) {
+            var hit = StationCameraManager.raycast(x, y, new Box(target.at(), target.at()).expand(0.09));
             if (hit.isPresent() && hit.get() < distance) {
                 distance = hit.get();
-                best = slot;
+                best = target.slot();
             }
         }
         return best;
+    }
+
+    /** Cursor sobre a bebida: clicar retira o que foi dissolvido. */
+    protected boolean overDrink(double x, double y) {
+        return false;
     }
 
     protected abstract int outputSlot();
@@ -103,12 +104,11 @@ public abstract class StationScreen extends Screen {
 
     protected void drawInventory(DrawContext context, int mouseX, int mouseY) {
         var inventory = client.player.getInventory();
-        context.fill(panelX() - 4, panelY() - 4, panelX() + 9 * SLOT + 4, height - 1, 0xC02A1A10);
         for (int i = 0; i < 36; i++) {
             int x = panelX() + (i % 9) * SLOT;
             int y = panelY() + (i < 9 ? 3 * SLOT + 4 : (i / 9 - 1) * SLOT);
             boolean hover = slotAt(mouseX, mouseY) == i;
-            context.fill(x, y, x + 17, y + 17, i == held ? 0xFF7A5C2E : hover ? 0xFF6B4A33 : 0xFF4A3022);
+            context.fill(x, y, x + 17, y + 17, i == held ? 0xC07A5C2E : hover ? 0xB05A4030 : 0x8C1E140C);
             if (i == inventory.selectedSlot) context.fill(x, y + 16, x + 17, y + 17, 0xFFFFE080);
             ItemStack stack = inventory.getStack(i);
             context.drawItem(stack, x, y);
@@ -161,8 +161,11 @@ public abstract class StationScreen extends Screen {
             return true;
         }
         if (zoneAt(x, y) < 0 && !overWorkArea(x, y)) return false;
-        if (button == 1) { // retirar o que está sob o cursor
-            send(zoneAt(x, y), false, client.player.getInventory().selectedSlot, hasShiftDown());
+        if (button == 1) { // retirar o item sob o cursor, ou algo da bebida
+            int zone = zoneAt(x, y);
+            if (zone >= 0 || overDrink(x, y)) {
+                send(zone, false, client.player.getInventory().selectedSlot, hasShiftDown());
+            }
             return true;
         }
         Double angle = mouseAngle(x, y);
@@ -207,6 +210,7 @@ public abstract class StationScreen extends Screen {
                 boolean empty = client.player.getInventory().getStack(hand).isEmpty();
                 if (zone >= 0 && (zone == outputSlot() || empty)) send(zone, false, hand, hasShiftDown());
                 else if (!empty) send(-1, true, hand, hasShiftDown());
+                else if (overDrink(x, y)) send(-1, false, hand, hasShiftDown());
             }
         } else if (held >= 0 && !overPanel(x, y)) {
             drop(x, y, hasShiftDown());

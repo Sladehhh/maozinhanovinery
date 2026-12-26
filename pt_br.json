@@ -17,5 +17,8 @@
  "handsonvinery.mashing": "Maceração",
  "handsonvinery.pressing": "Prensagem",
  "handsonvinery.blocked": "Tire o bloco de cima do barril para abrir a tampa",
- "handsonvinery.standing": "Saia de cima do bloco para abrir"
+ "handsonvinery.standing": "Saia de cima do bloco para abrir",
+ "handsonvinery.drink": "Bebida (clique para retirar)",
+ "handsonvinery.need_bottle": "Precisa de uma garrafa de vinho vazia",
+ "handsonvinery.no_juice": "Não há suco suficiente para uma garrafa"
 }
