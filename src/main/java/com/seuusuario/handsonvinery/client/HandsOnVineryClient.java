@@ -33,7 +33,6 @@ import net.minecraft.util.math.*;
 import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 import net.satisfy.vinery.core.block.ApplePressBlock;
-import net.satisfy.vinery.core.util.JuiceUtil;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -294,7 +293,20 @@ public class HandsOnVineryClient implements ClientModInitializer {
 
     private static String drinkColorKey(BlockPos pos) {
         var snapshot = BARRELS.get(pos);
-        return snapshot != null && fill(pos) > 0 ? snapshot.state().juice() : "water";
+        if (snapshot == null) return "water";
+        if (fill(pos) > 0) return snapshot.state().juice(); // o suco manda na cor
+        // barril sem suco: a cor das garrafas que se dissolveram
+        List<String> keys = new ArrayList<>();
+        for (int slot = 1; slot <= 3; slot++) {
+            ItemStack stack = snapshot.items().get(slot);
+            if (VineryBarrelAdapter.isBottle(stack)) keys.add(DrinkColors.key(MinecraftClient.getInstance(), stack));
+        }
+        if (keys.isEmpty()) {
+            for (Pour pour : POURS) {
+                if (pour.pos.equals(pos)) keys.add(pour.drink);
+            }
+        }
+        return keys.isEmpty() ? "water" : DrinkColors.mix(keys);
     }
 
     private static ItemPhysics.Body body(OpenStation station, int slot, ItemStack stack) {
@@ -312,7 +324,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
         OpenStation station = OPEN.get(pos);
         if (station == null) return;
         if (station.barrel && slot <= 3 && VineryBarrelAdapter.isBottle(stack)) {
-            String drink = JuiceUtil.isJuice(stack) ? JuiceUtil.getJuiceType(stack) : "water";
+            String drink = DrinkColors.key(MinecraftClient.getInstance(), stack); // cor pelo nome da garrafa
             long now = System.nanoTime();
             POURS.removeIf(p -> p.pos.equals(station.pos) && p.age(now) < ARRIVE);
             POURS.add(new Pour(station.pos, stack, drink, now));
@@ -1300,11 +1312,8 @@ public class HandsOnVineryClient implements ClientModInitializer {
         vertex(buffer, m, n, x + hx, y, z - hz, 1, 0, 1, 1, 1, 0.9f, FULL_BRIGHT);
     }
 
-    private static float[] color(String juice) {
-        if (juice.equals("water")) return new float[]{0.28f, 0.52f, 0.96f};
-        if (juice.contains("white")) return new float[]{0.95f, 0.86f, 0.42f};
-        if (juice.contains("apple")) return new float[]{0.97f, 0.64f, 0.14f};
-        return new float[]{0.62f, 0.08f, 0.22f}; // uva tinta
+    private static float[] color(String drink) {
+        return DrinkColors.of(drink);
     }
 
     /** Superfície em mosaico, um pixel da textura por pixel do bloco (textura de 32 quadros). */
