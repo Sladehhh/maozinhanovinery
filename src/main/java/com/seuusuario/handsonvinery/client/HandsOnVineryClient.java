@@ -76,7 +76,6 @@ public class HandsOnVineryClient implements ClientModInitializer {
     private static final Map<BlockPos, Direction> PRESS_VIEW = new HashMap<>();
     private static final List<Flying> FLYING = new ArrayList<>();
     private static final List<Pour> POURS = new ArrayList<>();
-    private static final List<Ripple> RIPPLES = new ArrayList<>();
     private static float stirSound;
     private static float boilSound;
     private static World lastWorld;
@@ -104,9 +103,6 @@ public class HandsOnVineryClient implements ClientModInitializer {
             return (now - start) / 1.0e9;
         }
     }
-
-    /** Ondinha na superfície, em coordenadas da estação. */
-    private record Ripple(BlockPos pos, double x, double z, long start) {}
 
     /** Algo clicável dentro da estação. */
     record Target(int slot, Vec3d at, ItemPhysics.Body body) {}
@@ -169,7 +165,6 @@ public class HandsOnVineryClient implements ClientModInitializer {
         RECEIVED.clear();
         FLYING.clear();
         POURS.clear();
-        RIPPLES.clear();
         STIRRED.clear();
         PRESS_VIEW.clear();
         CHUNK_SPRITES.clear();
@@ -445,8 +440,8 @@ public class HandsOnVineryClient implements ClientModInitializer {
     /** Leva o graveto na direção do ponto do mundo apontado, sem atravessar as paredes. */
     static void aimStick(OpenStation station, Vec3d point, double offsetX, double offsetZ) {
         double[] local = stickLocal(station, point);
-        station.targetX = MathHelper.clamp(local[0] + offsetX, -0.3, 0.3);
-        station.targetZ = MathHelper.clamp(local[1] + offsetZ, -0.36, 0.36);
+        station.targetX = MathHelper.clamp(local[0] + offsetX, -0.28, 0.28);
+        station.targetZ = MathHelper.clamp(local[1] + offsetZ, -0.34, 0.34);
     }
 
     /** Ponto do mundo em coordenadas do graveto: x à direita da câmera, z para ela. */
@@ -463,10 +458,24 @@ public class HandsOnVineryClient implements ClientModInitializer {
         return station.pos.getY() + (station.level > 0 ? station.level : 0.82);
     }
 
-    /** Inclinação em graus {em Z, em X}: para fora do centro, com a ponta de cima atrasada no movimento. */
+    /**
+     * Inclinação em graus {em Z, em X}: para fora do centro, com a ponta de cima atrasada no movimento.
+     * É limitada para a haste passar por dentro da borda (y = 1) sem atravessar a parede.
+     */
     private static double[] stickTilt(OpenStation station) {
         double z = -station.stickX / 0.3 * 16 + MathHelper.clamp(station.stickVX * 10, -10.0, 10.0);
         double x = station.stickZ / 0.36 * 16 - MathHelper.clamp(station.stickVZ * 10, -10.0, 10.0);
+        // altura da ponta de baixo até pouco acima da borda
+        double height = 1.02 - stickBottom(station);
+        // paredes internas a 0,375 e 0,4375 do centro, menos meia haste e o contorno
+        double limitX = 0.285, limitZ = 0.347;
+        double outX = MathHelper.clamp(-Math.tan(Math.toRadians(z)),
+                Math.min(0, -(limitX + station.stickX) / height), Math.max(0, (limitX - station.stickX) / height));
+        z = -Math.toDegrees(Math.atan(outX));
+        double cos = Math.cos(Math.toRadians(z));
+        double outZ = MathHelper.clamp(Math.tan(Math.toRadians(x)) / cos,
+                Math.min(0, -(limitZ + station.stickZ) / height), Math.max(0, (limitZ - station.stickZ) / height));
+        x = Math.toDegrees(Math.atan(outZ * cos));
         return new double[]{z, x};
     }
 
@@ -487,13 +496,13 @@ public class HandsOnVineryClient implements ClientModInitializer {
         }
     }
 
+    /** Gotinhas onde algo caiu na bebida. */
     private static void splash(MinecraftClient client, OpenStation station, double x, double y, double z) {
         Vec3d at = StationGeometry.local(station.pos, station.view, 0.5 + x, y + 0.03, z);
         for (int i = 0; i < 2; i++) {
             client.world.addParticle(ParticleTypes.SPLASH, at.x + (client.world.random.nextDouble() - 0.5) * 0.12,
                     at.y, at.z + (client.world.random.nextDouble() - 0.5) * 0.12, 0, 0, 0);
         }
-        if (RIPPLES.size() < 10) RIPPLES.add(new Ripple(station.pos, x, z, System.nanoTime()));
     }
 
     /** Sons do Hands-On Delight, tocados só para quem está usando a estação. */
@@ -570,7 +579,6 @@ public class HandsOnVineryClient implements ClientModInitializer {
             OpenStation station = OPEN.get(pos);
             if (station == null || station.level < 0) continue;
             if (turning(pos)) {
-                splash(client, station, station.stickX, station.level, station.stickZ);
                 if (stirSound <= 0) {
                     sound(client, pos, "stir", 0.7f, 0.95f + world.random.nextFloat() * 0.1f);
                     stirSound = 0.6f;
@@ -582,7 +590,6 @@ public class HandsOnVineryClient implements ClientModInitializer {
                 Vec3d at = StationGeometry.local(pos, station.view, 0.5 + x, station.level + 0.02, z);
                 world.addParticle(ParticleTypes.BUBBLE_POP, at.x, at.y, at.z, 0, 0.01, 0);
                 if (boilSound <= 0) {
-                    RIPPLES.add(new Ripple(pos, x, z, System.nanoTime()));
                     sound(client, pos, "blub", 0.32f, 0.9f + world.random.nextFloat() * 0.3f);
                     boilSound = 1.7f;
                 }
@@ -698,7 +705,6 @@ public class HandsOnVineryClient implements ClientModInitializer {
             matrices.multiply(RotationAxis.POSITIVE_Y.rotationDegrees(yaw));
             surface(matrices, consumers, station, drinkColorKey(pos), light);
             matrices.pop();
-            renderRipples(station, matrices, consumers, light);
         } else {
             model(client, station, matrices, consumers, StationModels.BARREL_RACK, light);
         }
@@ -744,7 +750,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
     }
 
     private static double stickBottom(OpenStation station) {
-        return station.level > 0 ? station.level - 0.14 : 0.81;
+        return station.level > 0 ? Math.max(0.2, station.level - 0.14) : 0.81;
     }
 
     /** O cursor está sobre o graveto? Testa alguns pontos ao longo da haste. */
@@ -848,7 +854,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
         VertexConsumer buffer = consumers.getBuffer(RenderLayer.getEntityTranslucent(WHITE));
         Matrix4f m = matrices.peek().getPositionMatrix();
         Matrix3f n = matrices.peek().getNormalMatrix();
-        float g = 0.022f;
+        float g = 0.014f;
         float x0 = -1f / 16 - g, x1 = 1f / 16 + g, y0 = -g, y1 = 12f / 16 + g;
         float[][][] faces = { // 4 cantos e, por último, a normal
                 {{x0, y1, x1}, {x0, y0, x1}, {x1, y0, x1}, {x1, y1, x1}, {0, 0, 1}},
@@ -972,35 +978,6 @@ public class HandsOnVineryClient implements ClientModInitializer {
         matrices.translate(-cx, -cy, -cz);
         model(client, station, matrices, consumers, StationModels.BARREL_LID, light);
         matrices.pop();
-    }
-
-    /** Anéis que se abrem onde algo caiu ou onde o graveto passa. */
-    private static void renderRipples(OpenStation station, MatrixStack matrices, VertexConsumerProvider consumers,
-                                      int light) {
-        long now = System.nanoTime();
-        RIPPLES.removeIf(r -> now - r.start() > 700_000_000L);
-        for (Ripple ripple : RIPPLES) {
-            if (!ripple.pos().equals(station.pos)) continue;
-            float age = (now - ripple.start()) / 700_000_000f;
-            float inner = 0.03f + 0.11f * age, outer = inner + 0.02f, alpha = 0.6f * (1 - age);
-            Vec3d at = StationGeometry.local(station.pos, station.view, 0.5 + ripple.x(), station.level + 0.004,
-                    ripple.z());
-            matrices.push();
-            matrices.translate(at.x, at.y, at.z);
-            VertexConsumer buffer = consumers.getBuffer(RenderLayer.getEntityTranslucent(LIQUID));
-            Matrix4f m = matrices.peek().getPositionMatrix();
-            Matrix3f n = matrices.peek().getNormalMatrix();
-            for (int i = 0; i < 12; i++) {
-                double a = i * Math.PI / 6, b = (i + 1) * Math.PI / 6;
-                float ax = (float) Math.cos(a), az = (float) Math.sin(a);
-                float bx = (float) Math.cos(b), bz = (float) Math.sin(b);
-                vertex(buffer, m, n, ax * inner, 0, az * inner, 0, 0, 1, 1, 1, alpha, light);
-                vertex(buffer, m, n, ax * outer, 0, az * outer, 0, 0.03f, 1, 1, 1, alpha, light);
-                vertex(buffer, m, n, bx * outer, 0, bz * outer, 1, 0.03f, 1, 1, 1, alpha, light);
-                vertex(buffer, m, n, bx * inner, 0, bz * inner, 1, 0, 1, 1, 1, alpha, light);
-            }
-            matrices.pop();
-        }
     }
 
     /** Garrafa vazia que cai na bebida, afunda e desaparece. */
