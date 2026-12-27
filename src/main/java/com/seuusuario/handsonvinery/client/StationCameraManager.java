@@ -73,18 +73,31 @@ public final class StationCameraManager {
         return Vec3d.fromPolar(0, focus.yaw() + 90);
     }
 
-    /** Distância até a caixa ao longo do raio do cursor, ou vazio. */
-    public static Optional<Double> raycast(double mouseX, double mouseY, Box box) {
-        if (focus == null) return Optional.empty();
+    /** Direção do raio que sai da câmera e passa pelo cursor. */
+    private static Vec3d ray(double mouseX, double mouseY) {
         var window = MinecraftClient.getInstance().getWindow();
         double nx = 2 * mouseX / window.getScaledWidth() - 1;
         double ny = 1 - 2 * mouseY / window.getScaledHeight();
         double tan = Math.tan(Math.toRadians(focus.fov()) / 2);
         double aspect = (double) window.getFramebufferWidth() / window.getFramebufferHeight();
         Vec3d forward = forward(), right = right(), up = right.crossProduct(forward);
-        Vec3d dir = forward.add(right.multiply(nx * tan * aspect)).add(up.multiply(ny * tan)).normalize();
+        return forward.add(right.multiply(nx * tan * aspect)).add(up.multiply(ny * tan)).normalize();
+    }
+
+    /** Distância até a caixa ao longo do raio do cursor, ou vazio. */
+    public static Optional<Double> raycast(double mouseX, double mouseY, Box box) {
+        if (focus == null) return Optional.empty();
         Vec3d from = focus.cameraPos();
-        return box.raycast(from, from.add(dir.multiply(8))).map(from::distanceTo);
+        return box.raycast(from, from.add(ray(mouseX, mouseY).multiply(8))).map(from::distanceTo);
+    }
+
+    /** Ponto em que o raio do cursor cruza a altura dada, ou vazio. */
+    public static Optional<Vec3d> hitPlane(double mouseX, double mouseY, double height) {
+        if (focus == null) return Optional.empty();
+        Vec3d from = focus.cameraPos(), dir = ray(mouseX, mouseY);
+        if (Math.abs(dir.y) < 1.0e-4) return Optional.empty();
+        double t = (height - from.y) / dir.y;
+        return t > 0 ? Optional.of(from.add(dir.multiply(t))) : Optional.empty();
     }
 
     /** Coordenadas de tela (escaladas) de um ponto do mundo; null se atrás da câmera. */

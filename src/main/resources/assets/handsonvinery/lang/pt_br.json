@@ -23,5 +23,7 @@
  "handsonvinery.no_juice": "Não há suco suficiente para uma garrafa",
  "handsonvinery.settings.title": "Hands-On Vinery",
  "handsonvinery.settings.on": "Mod: Ligado",
- "handsonvinery.settings.off": "Mod: Desligado"
+ "handsonvinery.settings.off": "Mod: Desligado",
+ "handsonvinery.ready": "Vinho pronto:",
+ "handsonvinery.dissolved": "Dissolvido:"
 }

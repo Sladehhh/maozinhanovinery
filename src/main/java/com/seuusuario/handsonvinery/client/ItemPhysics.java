@@ -30,6 +30,8 @@ final class ItemPhysics {
         boolean crumb;
         /** Escolhe o pedaço da textura mostrado. */
         int seed;
+        /** 0 a 1: quanto está destacado pelo mouse. */
+        double hover;
 
         Body(int slot, Object item) {
             this.slot = slot;
@@ -50,7 +52,7 @@ final class ItemPhysics {
     /** Velocidade da correnteza, em radianos por segundo. */
     double swirl;
     boolean stick;
-    double stickX, stickZ;
+    double stickX, stickZ, stickVX, stickVZ;
     private double pending;
 
     ItemPhysics(double wallX, double wallZ, double floor, double rim) {
@@ -87,11 +89,13 @@ final class ItemPhysics {
         crumb.radius = 0.028;
         crumb.half = 0.012;
         crumb.seed = random.nextInt(1 << 20);
-        crumb.x = from.x + between(-0.05, 0.05);
+        // solta perto do ingrediente e é arremessado para um lado qualquer
+        double away = between(0, Math.PI * 2), speed = between(0.35, 0.7);
+        crumb.x = Math.max(-wallX + 0.03, Math.min(wallX - 0.03, from.x + Math.cos(away) * 0.08));
         crumb.y = from.y + 0.01;
-        crumb.z = from.z + between(-0.05, 0.05);
-        crumb.vx = between(-0.35, 0.35);
-        crumb.vz = between(-0.35, 0.35);
+        crumb.z = Math.max(-wallZ + 0.03, Math.min(wallZ - 0.03, from.z + Math.sin(away) * 0.08));
+        crumb.vx = Math.cos(away) * speed;
+        crumb.vz = Math.sin(away) * speed;
         crumb.vy = between(0, 0.3);
         crumb.spin = between(-5, 5);
         crumb.wet = from.wet;
@@ -140,6 +144,11 @@ final class ItemPhysics {
                 b.vx += (b.z * swirl - b.vx) * blend;
                 b.vz += (-b.x * swirl - b.vz) * blend;
                 b.spin += (swirl * 0.6 - b.spin) * blend;
+                if (b.crumb) { // a agitação espalha os pedacinhos
+                    double shake = (0.6 + Math.abs(swirl) * 0.5) * dt;
+                    b.vx += between(-1, 1) * shake * 4;
+                    b.vz += between(-1, 1) * shake * 4;
+                }
             } else {
                 b.vy -= GRAVITY * dt;
             }
@@ -201,33 +210,41 @@ final class ItemPhysics {
         }
     }
 
+    /** Distância que os pedacinhos tentam manter uns dos outros. */
+    private static final double CRUMB_SPACE = 0.13;
+
     private void separate() {
         for (int i = 0; i < bodies.size(); i++) {
             for (int j = i + 1; j < bodies.size(); j++) {
                 Body a = bodies.get(i), b = bodies.get(j);
-                if (a.delay > 0 || b.delay > 0 || a.crumb || b.crumb) continue;
+                if (a.delay > 0 || b.delay > 0) continue;
+                boolean crumbs = a.crumb && b.crumb;
                 double dx = b.x - a.x, dz = b.z - a.z;
                 double distance = Math.sqrt(dx * dx + dz * dz);
-                double overlap = a.radius + b.radius - distance;
-                if (overlap <= 0 || Math.abs(a.y - b.y) > a.half + b.half + 0.05) continue;
+                double overlap = (crumbs ? CRUMB_SPACE : a.radius + b.radius) - distance;
+                if (overlap <= 0 || Math.abs(a.y - b.y) > a.half + b.half + 0.08) continue;
                 if (distance < 1.0e-6) {
-                    dx = 1;
-                    dz = 0;
+                    double any = between(0, Math.PI * 2);
+                    dx = Math.cos(any);
+                    dz = Math.sin(any);
                     distance = 1;
                 }
-                double nx = dx / distance, nz = dz / distance, push = overlap * 0.25;
-                a.x -= nx * push;
-                a.z -= nz * push;
-                b.x += nx * push;
-                b.z += nz * push;
-                a.vx -= nx * push * 2;
-                a.vz -= nz * push * 2;
-                b.vx += nx * push * 2;
-                b.vz += nz * push * 2;
-                if (a.y < rim) collideWalls(a);
-                if (b.y < rim) collideWalls(b);
+                double nx = dx / distance, nz = dz / distance;
+                // um pedacinho não empurra um ingrediente inteiro, só o contrário
+                double shareA = a.crumb == b.crumb ? 0.5 : a.crumb ? 1 : 0;
+                double push = overlap * (crumbs ? 0.12 : 0.5);
+                move(a, -nx * push * shareA, -nz * push * shareA);
+                move(b, nx * push * (1 - shareA), nz * push * (1 - shareA));
             }
         }
+    }
+
+    private void move(Body body, double dx, double dz) {
+        body.x += dx;
+        body.z += dz;
+        body.vx += dx * 4;
+        body.vz += dz * 4;
+        if (body.y < rim) collideWalls(body);
     }
 
     private void pushWithStick() {
@@ -237,6 +254,10 @@ final class ItemPhysics {
             double dx = b.x - stickX, dz = b.z - stickZ;
             double distance = Math.sqrt(dx * dx + dz * dz);
             double reach = b.radius + STICK_RADIUS;
+            if (distance < reach + 0.08) { // o que está por perto é arrastado junto
+                b.vx += (stickVX - b.vx) * 0.035;
+                b.vz += (stickVZ - b.vz) * 0.035;
+            }
             if (distance >= reach || distance < 1.0e-6) continue;
             double push = reach - distance;
             b.x += dx / distance * push;

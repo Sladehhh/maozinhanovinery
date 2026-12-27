@@ -14,7 +14,7 @@ import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
 
-/** Tela sem menus: inventário para arrastar itens e gesto circular (mexer / girar). */
+/** Tela sem menus: inventário para arrastar itens, graveto livre (barril) e giro (prensa). */
 public abstract class StationScreen extends Screen {
     private static final double STEP = Math.PI / 2;
     private static final long COOLDOWN_NANOS = 100_000_000L;
@@ -29,6 +29,9 @@ public abstract class StationScreen extends Screen {
     private double lastAngle;
     private double accumulated;
     private long lastSent;
+    private double pressX, pressY;
+    /** Distância entre o graveto e o ponto em que foi agarrado. */
+    private double gripX, gripZ;
 
     protected StationScreen(Text title, OpenStation station) {
         super(title);
@@ -36,18 +39,38 @@ public abstract class StationScreen extends Screen {
         this.pos = station.pos;
     }
 
-    /** Slot cujo item está sob o cursor, ou -1. */
-    protected int zoneAt(double x, double y) {
-        int best = -1;
+    /** Item sob o cursor, ou null. */
+    private HandsOnVineryClient.Target pick(double x, double y) {
+        HandsOnVineryClient.Target best = null;
         double distance = Double.MAX_VALUE;
         for (var target : HandsOnVineryClient.targets(station)) {
             var hit = StationCameraManager.raycast(x, y, new Box(target.at(), target.at()).expand(0.09));
             if (hit.isPresent() && hit.get() < distance) {
                 distance = hit.get();
-                best = target.slot();
+                best = target;
             }
         }
         return best;
+    }
+
+    /** Slot do item sob o cursor, ou -1. */
+    protected int zoneAt(double x, double y) {
+        var target = pick(x, y);
+        return target == null ? -1 : target.slot();
+    }
+
+    protected boolean stirring() {
+        return (gesture && moved) || HandsOnVineryClient.turning(pos);
+    }
+
+    /** Destaca o item ou o graveto sob o mouse. */
+    private void hover(double x, double y) {
+        boolean free = heldStack().isEmpty() && !overPanel(x, y);
+        var target = free && !stirring() ? pick(x, y) : null;
+        station.hoverBody = target == null ? null : target.body();
+        station.hoverSlot = target == null || target.body() != null ? -1 : target.slot();
+        // o graveto continua aceso enquanto é segurado
+        station.hoverStick = (gesture && moved) || (free && target == null && HandsOnVineryClient.stickHit(station, x, y));
     }
 
     /** Cursor sobre a bebida: clicar retira o que foi dissolvido. */
@@ -160,11 +183,29 @@ public abstract class StationScreen extends Screen {
             if (button == 0) held = -1;
             return true;
         }
-        if (zoneAt(x, y) < 0 && !overWorkArea(x, y)) return false;
+        if (zoneAt(x, y) < 0 && !overWorkArea(x, y) && !HandsOnVineryClient.stickHit(station, x, y)) {
+            return false;
+        }
         if (button == 1) { // retirar o item sob o cursor, ou algo da bebida
             int zone = zoneAt(x, y);
             if (zone >= 0 || overDrink(x, y)) {
                 send(zone, false, client.player.getInventory().selectedSlot, hasShiftDown());
+            }
+            return true;
+        }
+        if (station.barrel) { // graveto livre: segue o mouse
+            gesture = true;
+            moved = false;
+            pressX = x;
+            pressY = y;
+            gripX = 0;
+            gripZ = 0;
+            if (HandsOnVineryClient.stickHit(station, x, y)) { // agarrado pela haste: não dá salto
+                StationCameraManager.hitPlane(x, y, HandsOnVineryClient.stickPlane(station)).ifPresent(point -> {
+                    double[] local = HandsOnVineryClient.stickLocal(station, point);
+                    gripX = station.stickX - local[0];
+                    gripZ = station.stickZ - local[1];
+                });
             }
             return true;
         }
@@ -181,6 +222,15 @@ public abstract class StationScreen extends Screen {
     @Override
     public boolean mouseDragged(double x, double y, int button, double deltaX, double deltaY) {
         if (!gesture || button != 0) return held >= 0;
+        if (station.barrel) {
+            if (Math.hypot(x - pressX, y - pressY) > 3) moved = true;
+            if (moved) {
+                station.grabbed = true;
+                StationCameraManager.hitPlane(x, y, HandsOnVineryClient.stickPlane(station))
+                        .ifPresent(point -> HandsOnVineryClient.aimStick(station, point, gripX, gripZ));
+            }
+            return true;
+        }
         Double angle = mouseAngle(x, y);
         if (angle == null) return true;
         double change = Math.toRadians(MathHelper.wrapDegrees(Math.toDegrees(angle - lastAngle)));
@@ -204,6 +254,7 @@ public abstract class StationScreen extends Screen {
         if (button != 0) return true;
         if (gesture) {
             gesture = false;
+            station.grabbed = false;
             if (!moved) { // clique sem girar: pegar o resultado ou colocar o item da mão
                 int zone = zoneAt(x, y);
                 int hand = client.player.getInventory().selectedSlot;
@@ -279,10 +330,11 @@ public abstract class StationScreen extends Screen {
 
     /** Nome do item sob o cursor, depois o inventário e o item arrastado. */
     protected void drawScreen(DrawContext context, int mouseX, int mouseY) {
+        hover(mouseX, mouseY);
         drawInventory(context, mouseX, mouseY);
         int zone = zoneAt(mouseX, mouseY);
         var items = HandsOnVineryClient.items(station);
-        if (zone >= 0 && items != null && heldStack().isEmpty()) {
+        if (zone >= 0 && items != null && heldStack().isEmpty() && !stirring()) {
             context.drawItemTooltip(textRenderer, items.get(zone), mouseX, mouseY);
         }
         drawCursor(context, mouseX, mouseY);

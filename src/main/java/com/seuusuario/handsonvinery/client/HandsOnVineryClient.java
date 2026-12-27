@@ -5,6 +5,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.block.BlockState;
@@ -12,6 +13,7 @@ import net.minecraft.block.HorizontalFacingBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.*;
 import net.minecraft.client.render.model.json.ModelTransformationMode;
+import net.minecraft.client.texture.NativeImage;
 import net.minecraft.client.texture.Sprite;
 import net.minecraft.client.texture.SpriteAtlasTexture;
 import net.minecraft.client.util.math.MatrixStack;
@@ -36,6 +38,9 @@ import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
+import java.io.IOException;
+import java.io.InputStream;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -50,6 +55,10 @@ public class HandsOnVineryClient implements ClientModInitializer {
     /** Total fixo de pedacinhos, seja qual for a quantidade de ingredientes (economiza FPS). */
     private static final int CRUMBS = 12;
     private static final Map<Item, Sprite> CHUNK_SPRITES = new HashMap<>();
+    /** Silhueta 16×16 de cada ícone, para desenhar o contorno de destaque. */
+    private static final Map<Item, boolean[]> MASKS = new HashMap<>();
+    /** Garrafas vazias afundando na bebida. */
+    private static final List<Flying> SINKING = new ArrayList<>();
     private static final long FLY_NANOS = 450_000_000L;
     // despejo de garrafa: chegar, inclinar, escorrer, voltar e sair (tempos do Hands-On Delight)
     private static final double ARRIVE = 0.3, TIP = 0.2, FLOW = 0.55, BACK = 0.2, AWAY = 0.3;
@@ -100,14 +109,14 @@ public class HandsOnVineryClient implements ClientModInitializer {
     private record Ripple(BlockPos pos, double x, double z, long start) {}
 
     /** Algo clicável dentro da estação. */
-    record Target(int slot, Vec3d at) {}
+    record Target(int slot, Vec3d at, ItemPhysics.Body body) {}
 
     static void turn(BlockPos pos, float radians) {
         ANGLES.merge(pos, radians, Float::sum);
         LAST_TURN.put(pos, System.nanoTime());
     }
 
-    private static boolean turning(BlockPos pos) {
+    static boolean turning(BlockPos pos) {
         return System.nanoTime() - LAST_TURN.getOrDefault(pos, 0L) < 200_000_000L;
     }
 
@@ -164,6 +173,8 @@ public class HandsOnVineryClient implements ClientModInitializer {
         STIRRED.clear();
         PRESS_VIEW.clear();
         CHUNK_SPRITES.clear();
+        MASKS.clear();
+        SINKING.clear();
         OPEN.clear();
     }
 
@@ -313,6 +324,11 @@ public class HandsOnVineryClient implements ClientModInitializer {
             return;
         }
         if (!station.barrel) sound(MinecraftClient.getInstance(), station.pos, "plop", 0.4f, 0.8f);
+        if (station.barrel && slot >= 4) { // a garrafa vazia também some dentro da bebida
+            SINKING.add(new Flying(station.pos, stack,
+                    StationGeometry.local(station.pos, station.view, 0.45, 0, 0.05), System.nanoTime()));
+            return;
+        }
         // pilha já no limite visível: joga de novo um dos pedaços
         List<ItemPhysics.Body> same = station.physics.bodies.stream()
                 .filter(b -> b.slot == slot && !b.crumb).toList();
@@ -335,14 +351,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
         station.lastPhysics = now;
 
         if (station.barrel) {
-            float angle = ANGLES.getOrDefault(station.pos, 0f);
-            double speed = seconds > 0 ? (angle - station.lastAngle) / seconds : 0;
-            station.lastAngle = angle;
-            if (turning(station.pos)) {
-                physics.swirl += (Math.max(-7, Math.min(7, speed)) - physics.swirl) * Math.min(1, seconds * 8);
-            } else { // a correnteza perde metade da força a cada 0,9 s e sobra uma deriva lenta
-                physics.swirl = 0.12 + (physics.swirl - 0.12) * Math.pow(0.5, seconds / 0.9);
-            }
+            moveStick(station, seconds, now);
             // o nível sobe aos poucos, e só depois que a garrafa começa a escorrer
             boolean waiting = POURS.stream().anyMatch(p -> p.pos.equals(station.pos) && p.age(now) < ARRIVE + TIP);
             double target = targetLevel(station.pos);
@@ -358,9 +367,10 @@ public class HandsOnVineryClient implements ClientModInitializer {
             // seco: os ingredientes descansam sobre a grade, perto da borda
             physics.floor = station.level < 0 ? 13 / 16.0 : 3 / 16.0;
             physics.stick = station.lift() > 0.6f;
-            physics.stickX = Math.cos(angle) * 0.17;
-            physics.stickZ = -Math.sin(angle) * 0.17;
-            if (turning(station.pos)) STIRRED.merge(station.pos, (float) Math.abs(speed * seconds), Float::sum);
+            physics.stickX = station.stickX;
+            physics.stickZ = station.stickZ;
+            physics.stickVX = station.stickVX;
+            physics.stickVZ = station.stickVZ;
         }
 
         List<ItemStack> items = items(station);
@@ -399,6 +409,65 @@ public class HandsOnVineryClient implements ClientModInitializer {
             sound(client, station.pos, "plop", 0.5f, 0.9f + client.world.random.nextFloat() * 0.2f);
             physics.splashes.clear();
         }
+    }
+
+    /** O graveto segue o mouse como uma mola sem balanço; a correnteza nasce do movimento dele. */
+    private static void moveStick(OpenStation station, double seconds, long now) {
+        for (double left = seconds; left > 1.0e-6; left -= 1.0 / 120) {
+            double step = Math.min(left, 1.0 / 120);
+            station.stickVX += ((station.targetX - station.stickX) * 110 - station.stickVX * 21) * step;
+            station.stickVZ += ((station.targetZ - station.stickZ) * 110 - station.stickVZ * 21) * step;
+            station.stickX += station.stickVX * step;
+            station.stickZ += station.stickVZ * step;
+        }
+        double speed = Math.hypot(station.stickVX, station.stickVZ);
+        ItemPhysics physics = station.physics;
+        if (speed > 0.08) {
+            LAST_TURN.put(station.pos, now);
+            double x = station.stickX, z = station.stickZ;
+            double spin = (z * station.stickVX - x * station.stickVZ) / Math.max(x * x + z * z, 0.02);
+            physics.swirl += (Math.max(-7, Math.min(7, spin)) - physics.swirl) * Math.min(1, seconds * 5);
+            STIRRED.merge(station.pos, (float) (speed * seconds * 6), Float::sum);
+            station.travel += speed * seconds;
+        } else { // a correnteza perde metade da força a cada 0,9 s e sobra uma deriva lenta
+            physics.swirl = 0.12 + (physics.swirl - 0.12) * Math.pow(0.5, seconds / 0.9);
+        }
+        // avisa o servidor a cada trecho mexido com o graveto na mão
+        if (station.grabbed && station.travel >= 0.3 && now - station.lastStir >= 100_000_000L) {
+            station.lastStir = now;
+            station.travel = 0;
+            var buf = PacketByteBufs.create();
+            buf.writeBlockPos(station.pos);
+            ClientPlayNetworking.send(HandsOnVineryPackets.STIR, buf);
+        }
+    }
+
+    /** Leva o graveto na direção do ponto do mundo apontado, sem atravessar as paredes. */
+    static void aimStick(OpenStation station, Vec3d point, double offsetX, double offsetZ) {
+        double[] local = stickLocal(station, point);
+        station.targetX = MathHelper.clamp(local[0] + offsetX, -0.3, 0.3);
+        station.targetZ = MathHelper.clamp(local[1] + offsetZ, -0.36, 0.36);
+    }
+
+    /** Ponto do mundo em coordenadas do graveto: x à direita da câmera, z para ela. */
+    static double[] stickLocal(OpenStation station, Vec3d point) {
+        Vec3d center = StationGeometry.local(station.pos, station.view, 0.5, 0, 0);
+        Vec3d right = StationGeometry.local(station.pos, station.view, 1.5, 0, 0).subtract(center);
+        Vec3d front = StationGeometry.local(station.pos, station.view, 0.5, 0, 1).subtract(center);
+        Vec3d d = point.subtract(center);
+        return new double[]{d.x * right.x + d.z * right.z, d.x * front.x + d.z * front.z};
+    }
+
+    /** Altura em que o mouse move o graveto: a superfície, ou a grade quando seco. */
+    static double stickPlane(OpenStation station) {
+        return station.pos.getY() + (station.level > 0 ? station.level : 0.82);
+    }
+
+    /** Inclinação em graus {em Z, em X}: para fora do centro, com a ponta de cima atrasada no movimento. */
+    private static double[] stickTilt(OpenStation station) {
+        double z = -station.stickX / 0.3 * 16 + MathHelper.clamp(station.stickVX * 10, -10.0, 10.0);
+        double x = station.stickZ / 0.36 * 16 - MathHelper.clamp(station.stickVZ * 10, -10.0, 10.0);
+        return new double[]{z, x};
     }
 
     /** Quanto mais se mexe, mais pedacinhos os ingredientes soltam. */
@@ -452,7 +521,8 @@ public class HandsOnVineryClient implements ClientModInitializer {
     }
 
     private static int[] fixedSlots(OpenStation station) {
-        return station.barrel ? new int[]{4, 5} : new int[]{2, 3};
+        // no barril as garrafas ficam dissolvidas na bebida
+        return station.barrel ? new int[0] : new int[]{2, 3};
     }
 
     static List<Target> targets(OpenStation station) {
@@ -460,18 +530,18 @@ public class HandsOnVineryClient implements ClientModInitializer {
         List<ItemStack> items = items(station);
         if (items == null) return targets;
         for (ItemPhysics.Body b : station.physics.bodies) {
-            if (b.delay <= 0 && !b.crumb) targets.add(new Target(b.slot, world(station, b)));
+            if (b.delay <= 0 && !b.crumb) targets.add(new Target(b.slot, world(station, b), b));
         }
         // o mosto aparece como polpa no fundo do cesto
         if (!station.barrel && !items.get(1).isEmpty()) {
-            targets.add(new Target(1, StationGeometry.local(station.pos, station.view, 0.5, 0.66, -0.12)));
+            targets.add(new Target(1, StationGeometry.local(station.pos, station.view, 0.5, 0.66, -0.12), null));
         }
         // a torneira serve o vinho pronto, quando se olha o barril de frente
         if (station.barrel && station.view == station.facing.getOpposite() && !items.get(5).isEmpty()) {
-            targets.add(new Target(5, StationGeometry.local(station.pos, station.view, 0.69, 0.56, 0.52)));
+            targets.add(new Target(5, StationGeometry.local(station.pos, station.view, 0.69, 0.56, 0.52), null));
         }
         for (int slot : fixedSlots(station)) {
-            if (!items.get(slot).isEmpty()) targets.add(new Target(slot, fixedSpot(station, slot)));
+            if (!items.get(slot).isEmpty()) targets.add(new Target(slot, fixedSpot(station, slot), null));
         }
         return targets;
     }
@@ -500,8 +570,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
             OpenStation station = OPEN.get(pos);
             if (station == null || station.level < 0) continue;
             if (turning(pos)) {
-                double a = ANGLES.getOrDefault(pos, 0f);
-                splash(client, station, Math.cos(a) * 0.22, station.level, -Math.sin(a) * 0.22);
+                splash(client, station, station.stickX, station.level, station.stickZ);
                 if (stirSound <= 0) {
                     sound(client, pos, "stir", 0.7f, 0.95f + world.random.nextFloat() * 0.1f);
                     stirSound = 0.6f;
@@ -577,6 +646,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
         for (OpenStation station : OPEN.values()) {
             BlockPos pos = station.pos;
             simulate(client, station);
+            glow(station);
             if (station.barrel) {
                 renderBarrel(client, station, matrices, consumers,
                         WorldRenderer.getLightmapCoordinates(world, pos.up()));
@@ -589,6 +659,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
         if (ClientSettings.enabled()) renderClosedPresses(client, world, matrices, consumers, camera);
         renderFlying(client, world, matrices, consumers);
         renderPours(client, world, matrices, consumers);
+        renderSinking(client, world, matrices, consumers);
         matrices.pop();
     }
 
@@ -619,7 +690,6 @@ public class HandsOnVineryClient implements ClientModInitializer {
         var snapshot = BARRELS.get(pos);
         if (snapshot == null) return;
         double level = station.level;
-        float angle = ANGLES.getOrDefault(pos, 0f);
         float yaw = -station.view.asRotation();
 
         if (level > 0) {
@@ -640,8 +710,15 @@ public class HandsOnVineryClient implements ClientModInitializer {
         float size = 0.28f * (1 - 0.3f * Math.min(1f, (float) crumbs / CRUMBS));
         for (ItemPhysics.Body b : station.physics.bodies) {
             if (b.crumb || b.delay > 0) continue;
-            item(client, matrices, consumers, (ItemStack) b.item, world(station, b),
-                    yaw + (float) Math.toDegrees(b.yaw), (float) Math.toDegrees(b.tilt), size, size, light);
+            float hover = (float) b.hover;
+            float shown = size * (1 + 0.14f * hover);
+            Vec3d at = world(station, b).add(0, 0.07 * hover, 0);
+            item(client, matrices, consumers, (ItemStack) b.item, at,
+                    yaw + (float) Math.toDegrees(b.yaw), (float) Math.toDegrees(b.tilt), shown, shown, light);
+            if (hover > 0.3f) {
+                outline(client, matrices, consumers, (ItemStack) b.item, at,
+                        yaw + (float) Math.toDegrees(b.yaw), (float) Math.toDegrees(b.tilt), shown, shown);
+            }
         }
         for (ItemPhysics.Body b : station.physics.bodies) {
             if (!b.crumb) continue;
@@ -649,22 +726,148 @@ public class HandsOnVineryClient implements ClientModInitializer {
                     (float) Math.toDegrees(b.yaw), 0.065f, 0.028f, b.seed, light);
         }
 
-        for (int slot : fixedSlots(station)) { // garrafa vazia e vinho pronto, nos cantos do fundo
-            item(client, matrices, consumers, snapshot.items().get(slot), fixedSpot(station, slot), yaw, 0,
-                    0.24f, 0.24f, light);
-        }
-
         // graveto do Delight: haste em pé, com a ponta na bebida, inclinada para fora
         if (station.lift() > 0.99f) {
-            double bottom = level > 0 ? level - 0.14 : 0.81;
+            float glow = station.stickGlow;
+            double bottom = stickBottom(station) + 0.06 * glow;
             matrices.push();
             matrices.translate(pos.getX() + 0.5, pos.getY() + bottom, pos.getZ() + 0.5);
             matrices.multiply(RotationAxis.POSITIVE_Y.rotationDegrees(yaw));
-            matrices.translate(Math.cos(angle) * 0.17, 0, -Math.sin(angle) * 0.17);
-            matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees((float) (-Math.cos(angle) * 20)));
-            matrices.multiply(RotationAxis.POSITIVE_X.rotationDegrees((float) (-Math.sin(angle) * 20)));
+            double[] tilt = stickTilt(station);
+            matrices.translate(station.stickX, 0, station.stickZ);
+            matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees((float) tilt[0]));
+            matrices.multiply(RotationAxis.POSITIVE_X.rotationDegrees((float) tilt[1]));
             stick(matrices, consumers, light);
+            if (glow > 0.3f) stickOutline(matrices, consumers);
             matrices.pop();
+        }
+    }
+
+    private static double stickBottom(OpenStation station) {
+        return station.level > 0 ? station.level - 0.14 : 0.81;
+    }
+
+    /** O cursor está sobre o graveto? Testa alguns pontos ao longo da haste. */
+    static boolean stickHit(OpenStation station, double x, double y) {
+        if (!station.barrel || station.lift() < 0.99f) return false;
+        double[] tilt = stickTilt(station);
+        double tz = Math.toRadians(tilt[0]), tx = Math.toRadians(tilt[1]);
+        for (double t = 0.2; t <= 0.76; t += 0.11) {
+            Vec3d at = StationGeometry.local(station.pos, station.view,
+                    0.5 + station.stickX - Math.cos(tx) * Math.sin(tz) * t,
+                    stickBottom(station) + Math.cos(tx) * Math.cos(tz) * t,
+                    station.stickZ + Math.sin(tx) * t);
+            if (StationCameraManager.raycast(x, y, new Box(at, at).expand(0.07)).isPresent()) return true;
+        }
+        return false;
+    }
+
+    /** Aproxima o brilho de cada coisa do valor desejado, para subir e descer suave. */
+    private static void glow(OpenStation station) {
+        long now = System.nanoTime();
+        float step = Math.min(1f, (now - station.lastGlow) / 1.0e9f * 12);
+        station.lastGlow = now;
+        for (ItemPhysics.Body b : station.physics.bodies) {
+            b.hover += ((b == station.hoverBody ? 1 : 0) - b.hover) * step;
+        }
+        for (int slot = 0; slot < station.slotGlow.length; slot++) {
+            station.slotGlow[slot] += ((slot == station.hoverSlot ? 1 : 0) - station.slotGlow[slot]) * step;
+        }
+        station.stickGlow += ((station.hoverStick ? 1 : 0) - station.stickGlow) * step;
+    }
+
+    /** Contorno claro (e uma borda escura por fora) em volta do ícone do item. */
+    private static void outline(MinecraftClient client, MatrixStack matrices, VertexConsumerProvider consumers,
+                                ItemStack stack, Vec3d at, float yawDegrees, float tiltDegrees,
+                                float width, float height) {
+        if (stack.isEmpty()) return;
+        boolean[] mask = MASKS.computeIfAbsent(stack.getItem(), item -> mask(client, stack));
+        matrices.push();
+        matrices.translate(at.x, at.y, at.z);
+        matrices.multiply(RotationAxis.POSITIVE_Y.rotationDegrees(yawDegrees));
+        matrices.multiply(RotationAxis.POSITIVE_X.rotationDegrees(tiltDegrees));
+        matrices.scale(width, height, width);
+        VertexConsumer buffer = consumers.getBuffer(RenderLayer.getEntityTranslucent(WHITE));
+        Matrix4f m = matrices.peek().getPositionMatrix();
+        Matrix3f n = matrices.peek().getNormalMatrix();
+        float pixel = 1f / 16;
+        for (int column = -2; column < 18; column++) {
+            for (int row = -2; row < 18; row++) {
+                if (opaque(mask, column, row)) continue;
+                boolean inner = near(mask, column, row, 1);
+                if (!inner && !near(mask, column, row, 2)) continue;
+                float shade = inner ? 1f : 0.12f, alpha = inner ? 1f : 0.85f;
+                // o modo FIXED vira o ícone 180°: a coluna 0 da textura fica em +x
+                float x1 = 0.5f - column * pixel, x0 = x1 - pixel;
+                float y1 = 0.5f - row * pixel, y0 = y1 - pixel;
+                vertex(buffer, m, n, x0, y1, 0, 0, 0, shade, shade, shade, alpha, FULL_BRIGHT);
+                vertex(buffer, m, n, x0, y0, 0, 0, 1, shade, shade, shade, alpha, FULL_BRIGHT);
+                vertex(buffer, m, n, x1, y0, 0, 1, 1, shade, shade, shade, alpha, FULL_BRIGHT);
+                vertex(buffer, m, n, x1, y1, 0, 1, 0, shade, shade, shade, alpha, FULL_BRIGHT);
+            }
+        }
+        matrices.pop();
+    }
+
+    private static boolean opaque(boolean[] mask, int column, int row) {
+        return column >= 0 && column < 16 && row >= 0 && row < 16 && mask[row * 16 + column];
+    }
+
+    private static boolean near(boolean[] mask, int column, int row, int distance) {
+        for (int dx = -distance; dx <= distance; dx++) {
+            for (int dy = -distance; dy <= distance; dy++) {
+                if (opaque(mask, column + dx, row + dy)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Lê o PNG do ícone para saber quais pixels são visíveis. */
+    private static boolean[] mask(MinecraftClient client, ItemStack stack) {
+        boolean[] mask = new boolean[256];
+        Identifier sprite = client.getItemRenderer().getModel(stack, client.world, null, 0)
+                .getParticleSprite().getContents().getId();
+        var resource = client.getResourceManager()
+                .getResource(new Identifier(sprite.getNamespace(), "textures/" + sprite.getPath() + ".png"));
+        if (resource.isEmpty()) return mask;
+        try (InputStream stream = resource.get().getInputStream(); NativeImage image = NativeImage.read(stream)) {
+            int size = image.getWidth(); // texturas animadas: vale o primeiro quadro
+            for (int row = 0; row < 16; row++) {
+                for (int column = 0; column < 16; column++) {
+                    mask[row * 16 + column] = (image.getColor(column * size / 16, row * size / 16) >>> 24) > 20;
+                }
+            }
+        } catch (IOException e) {
+            System.err.println("[handsonvinery] Sem contorno para " + sprite + ": " + e.getMessage());
+        }
+        return mask;
+    }
+
+    /** Contorno do graveto: uma casca um pouco maior, só com as faces de trás. */
+    private static void stickOutline(MatrixStack matrices, VertexConsumerProvider consumers) {
+        VertexConsumer buffer = consumers.getBuffer(RenderLayer.getEntityTranslucent(WHITE));
+        Matrix4f m = matrices.peek().getPositionMatrix();
+        Matrix3f n = matrices.peek().getNormalMatrix();
+        float g = 0.022f;
+        float x0 = -1f / 16 - g, x1 = 1f / 16 + g, y0 = -g, y1 = 12f / 16 + g;
+        float[][][] faces = { // 4 cantos e, por último, a normal
+                {{x0, y1, x1}, {x0, y0, x1}, {x1, y0, x1}, {x1, y1, x1}, {0, 0, 1}},
+                {{x1, y1, x0}, {x1, y0, x0}, {x0, y0, x0}, {x0, y1, x0}, {0, 0, -1}},
+                {{x1, y1, x1}, {x1, y0, x1}, {x1, y0, x0}, {x1, y1, x0}, {1, 0, 0}},
+                {{x0, y1, x0}, {x0, y0, x0}, {x0, y0, x1}, {x0, y1, x1}, {-1, 0, 0}},
+                {{x0, y1, x0}, {x0, y1, x1}, {x1, y1, x1}, {x1, y1, x0}, {0, 1, 0}},
+                {{x0, y0, x1}, {x0, y0, x0}, {x1, y0, x0}, {x1, y0, x1}, {0, -1, 0}},
+        };
+        for (float[][] face : faces) {
+            // centro e normal no espaço da câmera: só desenha o que está virado para longe
+            Vector3f center = new Vector3f(
+                    (face[0][0] + face[2][0]) / 2, (face[0][1] + face[2][1]) / 2, (face[0][2] + face[2][2]) / 2);
+            m.transformPosition(center);
+            Vector3f normal = n.transform(new Vector3f(face[4][0], face[4][1], face[4][2]));
+            if (normal.dot(center) <= 0) continue;
+            for (int i = 0; i < 4; i++) {
+                vertex(buffer, m, n, face[i][0], face[i][1], face[i][2], 0, 0, 1, 1, 1, 1, FULL_BRIGHT);
+            }
         }
     }
 
@@ -800,6 +1003,25 @@ public class HandsOnVineryClient implements ClientModInitializer {
         }
     }
 
+    /** Garrafa vazia que cai na bebida, afunda e desaparece. */
+    private static void renderSinking(MinecraftClient client, World world, MatrixStack matrices,
+                                      VertexConsumerProvider consumers) {
+        long now = System.nanoTime();
+        SINKING.removeIf(f -> now - f.start() >= 1_400_000_000L);
+        for (Flying f : SINKING) {
+            OpenStation station = OPEN.get(f.pos());
+            if (station == null) continue;
+            double t = (now - f.start()) / 1.0e9;
+            double surface = station.level > 0 ? station.level : 0.82;
+            double fall = Math.min(1, t / 0.45), melt = MathHelper.clamp((t - 0.45) / 0.95, 0.0, 1.0);
+            double y = 1.5 + (surface - 1.5) * fall * fall - 0.18 * melt;
+            Vec3d at = new Vec3d(f.from().x, f.pos().getY() + y, f.from().z);
+            float size = 0.3f * (float) (1 - melt);
+            item(client, matrices, consumers, f.stack(), at, -station.view.asRotation(), (float) (100 * melt),
+                    size, size, WorldRenderer.getLightmapCoordinates(world, f.pos().up()));
+        }
+    }
+
     /** A garrafa chega, inclina sobre a boca do barril, escorre para dentro e vai embora. */
     private static void renderPours(MinecraftClient client, World world, MatrixStack matrices,
                                     VertexConsumerProvider consumers) {
@@ -930,9 +1152,15 @@ public class HandsOnVineryClient implements ClientModInitializer {
                 if (b.delay > 0 || b.slot != 0) continue;
                 float flatten = (float) Math.min(b.squash, 1 - squash);
                 float height = 0.3f * flatten * whole;
-                Vec3d at = world(station, b).add(0, height / 2 - b.half * b.squash, 0);
+                float hover = (float) b.hover;
+                Vec3d at = world(station, b).add(0, height / 2 - b.half * b.squash + 0.07 * hover, 0);
+                float width = 0.3f * whole * (1 + (1 - flatten) * 0.4f) * (1 + 0.14f * hover);
                 item(client, matrices, consumers, (ItemStack) b.item, at, yaw, (float) Math.toDegrees(b.tilt),
-                        0.3f * whole * (1 + (1 - flatten) * 0.4f), height, light);
+                        width, height, light);
+                if (hover > 0.3f) {
+                    outline(client, matrices, consumers, (ItemStack) b.item, at, yaw,
+                            (float) Math.toDegrees(b.tilt), width, height);
+                }
             }
         }
         int room = mash.isEmpty() ? 12 : 6; // divide os 12 montinhos entre fruta e mosto
@@ -952,8 +1180,12 @@ public class HandsOnVineryClient implements ClientModInitializer {
         }
 
         for (int slot : fixedSlots(station)) { // garrafa e resultado, embaixo da bandeja
-            item(client, matrices, consumers, snapshot.items().get(slot), fixedSpot(station, slot), yaw,
-                    0, 0.3f, 0.3f, light);
+            float hover = station.slotGlow[slot];
+            float shown = 0.3f * (1 + 0.14f * hover);
+            Vec3d at = fixedSpot(station, slot).add(0, 0.05 * hover, 0);
+            ItemStack bottle = snapshot.items().get(slot);
+            item(client, matrices, consumers, bottle, at, yaw, 0, shown, shown, light);
+            if (hover > 0.3f) outline(client, matrices, consumers, bottle, at, yaw, 0, shown, shown);
         }
     }
 

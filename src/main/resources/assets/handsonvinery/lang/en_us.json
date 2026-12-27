@@ -23,5 +23,7 @@
  "handsonvinery.no_juice": "Not enough juice for a bottle",
  "handsonvinery.settings.title": "Hands-On Vinery",
  "handsonvinery.settings.on": "Mod: Enabled",
- "handsonvinery.settings.off": "Mod: Disabled"
+ "handsonvinery.settings.off": "Mod: Disabled",
+ "handsonvinery.ready": "Wine ready:",
+ "handsonvinery.dissolved": "Dissolved:"
 }

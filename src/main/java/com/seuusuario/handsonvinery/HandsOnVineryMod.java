@@ -167,14 +167,18 @@ public class HandsOnVineryMod implements ModInitializer {
         BarrelZone zone = click.zone() < 0 ? null : BarrelZone.values()[click.zone()];
 
         if (!click.insert() || zone == BarrelZone.OUTPUT_WINE) {
-            if (zone == null) { // clique na bebida
-                // primeiro as garrafas dissolvidas, depois o suco
+            if (zone == null) { // clique na bebida: tudo o que se dissolveu sai por aqui
+                if (!inv.getStack(BarrelZone.OUTPUT_WINE.slot).isEmpty()) zone = BarrelZone.OUTPUT_WINE;
                 for (int slot = 3; slot >= 1 && zone == null; slot--) {
                     if (VineryBarrelAdapter.isBottle(inv.getStack(slot))) zone = BarrelZone.values()[slot];
                 }
-                if (zone == null && be.getFluidLevel() > 0) {
+                if (zone == null && be.getFluidLevel() > 0
+                        && be.getFluidLevel() >= PlatformHelper.getMaxFluidIncrease()) {
                     finish(be, takeJuice(player, be, inv, click.all()), SoundEvents.ITEM_BOTTLE_FILL);
                     return;
+                }
+                if (zone == null && !inv.getStack(BarrelZone.WINE_BOTTLE.slot).isEmpty()) {
+                    zone = BarrelZone.WINE_BOTTLE;
                 }
                 for (int slot = 3; slot >= 1 && zone == null; slot--) {
                     if (!inv.getStack(slot).isEmpty()) zone = BarrelZone.values()[slot];

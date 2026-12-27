@@ -36,6 +36,19 @@ public final class OpenStation {
     float lastAngle;
     /** Quanto a superfície do líquido já girou junto com o graveto. */
     double flow;
+    /** O que está sob o mouse, definido pela tela. */
+    ItemPhysics.Body hoverBody;
+    int hoverSlot = -1;
+    boolean hoverStick;
+    /** Graveto: posição, velocidade e para onde o mouse o leva (x à direita da câmera, z para ela). */
+    double stickX = 0.17, stickZ, stickVX, stickVZ;
+    double targetX = 0.17, targetZ;
+    boolean grabbed;
+    double travel;
+    long lastStir;
+    final float[] slotGlow = new float[6];
+    float stickGlow;
+    long lastGlow = System.nanoTime();
     /** Altura atual do líquido (sobe aos poucos), ou -1 se seco. */
     double level = -1;
     long lastPhysics = System.nanoTime();

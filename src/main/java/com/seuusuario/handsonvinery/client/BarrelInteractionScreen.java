@@ -5,10 +5,12 @@ import com.seuusuario.handsonvinery.StationGeometry;
 import com.seuusuario.handsonvinery.VineryBarrelAdapter;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.item.ItemStack;
-import net.minecraft.text.MutableText;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.Vec3d;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class BarrelInteractionScreen extends StationScreen {
     BarrelInteractionScreen(OpenStation station) {
@@ -57,6 +59,23 @@ public class BarrelInteractionScreen extends StationScreen {
         return HandsOnVineryPackets.STIR;
     }
 
+    /** Lista o que está dissolvido; o vinho pronto é o primeiro a sair. */
+    private void drinkTooltip(DrawContext context, List<ItemStack> items, int fluid, int x, int y) {
+        List<Text> lines = new ArrayList<>();
+        if (!items.get(5).isEmpty()) lines.add(line("handsonvinery.ready", items.get(5)));
+        for (int slot = 1; slot <= 3; slot++) {
+            if (VineryBarrelAdapter.isBottle(items.get(slot))) lines.add(line("handsonvinery.dissolved", items.get(slot)));
+        }
+        if (!items.get(4).isEmpty()) lines.add(line("handsonvinery.dissolved", items.get(4)));
+        if (lines.isEmpty() && fluid <= 0) return;
+        lines.add(0, Text.translatable("handsonvinery.drink"));
+        context.drawTooltip(textRenderer, lines, x, y);
+    }
+
+    private static Text line(String key, ItemStack stack) {
+        return Text.translatable(key).append(" " + stack.getCount() + "× ").append(stack.getName());
+    }
+
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
         var snapshot = HandsOnVineryClient.BARRELS.get(pos);
@@ -65,17 +84,9 @@ public class BarrelInteractionScreen extends StationScreen {
                     snapshot.state().time(), snapshot.state().maxTime());
         }
         drawScreen(context, mouseX, mouseY);
-        if (snapshot != null && heldStack().isEmpty() && zoneAt(mouseX, mouseY) < 0 && overDrink(mouseX, mouseY)) {
-            MutableText text = Text.translatable("handsonvinery.drink");
-            for (int slot = 1; slot <= 3; slot++) {
-                ItemStack stack = snapshot.items().get(slot);
-                if (VineryBarrelAdapter.isBottle(stack)) {
-                    text = text.append(" · " + stack.getCount() + "× ").append(stack.getName());
-                }
-            }
-            if (snapshot.state().fluid() > 0 || !text.getSiblings().isEmpty()) {
-                context.drawTooltip(textRenderer, text, mouseX, mouseY);
-            }
+        if (snapshot != null && heldStack().isEmpty() && !stirring() && zoneAt(mouseX, mouseY) < 0
+                && overDrink(mouseX, mouseY) && !HandsOnVineryClient.stickHit(station, mouseX, mouseY)) {
+            drinkTooltip(context, snapshot.items(), snapshot.state().fluid(), mouseX, mouseY);
         }
     }
 }
