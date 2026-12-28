@@ -206,22 +206,18 @@ public class HandsOnVineryClient implements ClientModInitializer {
 
         StationFocus camera = barrel ? new BarrelCameraController(pos, view, 1) : new PressCameraController(pos, view, 1);
         findGhosts(client.world, station, camera.cameraPos());
+        station.sideTaken = barrel
+                && !client.world.getBlockState(pos.offset(view.getOpposite().rotateYClockwise())).isAir();
         StationCameraManager.open(camera);
         client.setScreen(barrel ? new BarrelInteractionScreen(station) : new PressInteractionScreen(station));
     }
 
-    /** O que fica em volta, em cima e entre a câmera e o interior some por completo. */
+    /** Os blocos de cima somem por completo; os dos lados ficam. */
     private static void findGhosts(World world, OpenStation station, Vec3d camera) {
         BlockPos pos = station.pos;
-        // vizinhos dos lados (tampa e livro), da frente e de cima
-        Direction right = station.view.getOpposite().rotateYClockwise();
-        for (int side = -1; side <= 1; side++) {
-            for (int front = 0; front <= 2; front++) {
-                for (int up = 0; up <= 3; up++) {
-                    consider(world, station, pos.offset(right, side).offset(station.view, front).up(up));
-                }
-            }
-        }
+        // só o que está em cima: a coluna sobre a estação
+        int above = station.barrel ? 1 : 2;
+        for (int up = above; up < above + 3; up++) consider(world, station, pos.up(up));
         double[] heights = station.barrel ? new double[]{0.9} : new double[]{0.6, 1.2, 1.8};
         for (double u : new double[]{0.15, 0.5, 0.85}) {
             for (double w : new double[]{-0.3, 0.3}) {
@@ -231,7 +227,9 @@ public class HandsOnVineryClient implements ClientModInitializer {
                     int steps = (int) (path.length() / 0.15) + 2;
                     for (int i = 0; i <= steps; i++) {
                         Vec3d at = from.add(path.multiply((double) i / steps));
-                        consider(world, station, BlockPos.ofFloored(at.x, at.y, at.z));
+                        BlockPos found = BlockPos.ofFloored(at.x, at.y, at.z);
+                        // um teto na altura da câmera também conta como "em cima"; os lados ficam
+                        if (found.getY() - pos.getY() >= 3) consider(world, station, found);
                     }
                 }
             }
@@ -287,7 +285,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
         Box box = entity.getBoundingBox().expand(0.15);
         for (OpenStation station : OPEN.values()) {
             BlockPos pos = station.pos;
-            if (box.intersects(new Box(pos).expand(0.9, 0, 0.9).stretch(0, 3.5, 0))) return true;
+            if (box.intersects(new Box(pos).expand(0.2, 0, 0.2).stretch(0, 3.5, 0))) return true;
             Vec3d camera = (station.barrel ? new BarrelCameraController(pos, station.view, 1)
                     : new PressCameraController(pos, station.view, 1)).cameraPos();
             for (double u : new double[]{0.0, 0.5, 1.0}) {
@@ -766,7 +764,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
                                      VertexConsumerProvider consumers, int light) {
         BlockPos pos = station.pos;
         model(client, station, matrices, consumers, StationModels.BARREL, light);
-        renderLid(client, station, matrices, consumers, light);
+        if (!station.sideTaken || station.lift() < 0.5f) renderLid(client, station, matrices, consumers, light);
 
         var snapshot = BARRELS.get(pos);
         if (snapshot == null) return;

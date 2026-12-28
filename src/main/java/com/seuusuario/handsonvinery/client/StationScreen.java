@@ -187,7 +187,7 @@ public abstract class StationScreen extends Screen {
         }
         if (book.contains(x, y)) {
             held = -1;
-            if (button == 0) book.click(x, y);
+            if (button == 0) book.press(x, y); // clique ou arraste: decide ao soltar
             return true;
         }
         if (held >= 0) { // modo clicar-e-clicar; direito coloca 1 e continua segurando
@@ -233,6 +233,10 @@ public abstract class StationScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double x, double y, int button, double deltaX, double deltaY) {
+        if (book.pressed()) {
+            book.drag(x, y);
+            return true;
+        }
         if (!gesture || button != 0) return held >= 0;
         if (station.barrel) {
             if (Math.hypot(x - pressX, y - pressY) > 3) moved = true;
@@ -263,6 +267,10 @@ public abstract class StationScreen extends Screen {
 
     @Override
     public boolean mouseReleased(double x, double y, int button) {
+        if (book.pressed() && button == 0) {
+            book.release(x, y);
+            return true;
+        }
         if (button != 0) return true;
         if (gesture) {
             gesture = false;

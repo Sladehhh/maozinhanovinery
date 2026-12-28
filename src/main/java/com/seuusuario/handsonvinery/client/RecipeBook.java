@@ -2,6 +2,7 @@ package com.seuusuario.handsonvinery.client;
 
 import com.seuusuario.handsonvinery.StationGeometry;
 import com.seuusuario.handsonvinery.VineryBarrelAdapter;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
@@ -23,6 +24,9 @@ import net.satisfy.vinery.core.recipe.FermentationBarrelRecipe;
 import net.satisfy.vinery.core.util.JuiceUtil;
 import net.satisfy.vinery.platform.PlatformHelper;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -49,6 +53,9 @@ final class RecipeBook {
     private static boolean open;
     private static boolean onlyReady;
     private static final Map<String, ItemStack> JUICES = new HashMap<>();
+    /** Onde o jogador deixou o livro (fração da tela), ou negativo para a posição automática. */
+    private static float savedX = -1, savedY = -1;
+    private static boolean loaded;
 
     /** Um ingrediente: item comum, mosto/fruta da prensa, suco ou garrafa vazia. */
     private record Need(Ingredient ingredient, Ingredient before, String juice, int amount, boolean bottle) {}
@@ -243,6 +250,41 @@ final class RecipeBook {
     // ---------------------------------------------------------------- tela
 
     private boolean laidOut;
+    /** Arraste: começou sobre o livro, já se mexeu, e a distância até o centro. */
+    private boolean pressed, dragging;
+    private double pressX, pressY, gripX, gripY;
+    private int screenWidth = 1, screenHeight = 1;
+    /** Balanço ao passar o mouse. */
+    private float hover;
+    private long wiggle;
+    private boolean wasOver;
+
+    private static Path file() {
+        return FabricLoader.getInstance().getConfigDir().resolve("handsonvinery_book.txt");
+    }
+
+    private static void load() {
+        if (loaded) return;
+        loaded = true;
+        try {
+            if (!Files.exists(file())) return;
+            String[] parts = Files.readString(file()).trim().split(" ");
+            if (parts.length == 2) {
+                savedX = Float.parseFloat(parts[0]);
+                savedY = Float.parseFloat(parts[1]);
+            }
+        } catch (IOException | NumberFormatException e) {
+            savedX = savedY = -1; // arquivo ilegível: volta para a posição automática
+        }
+    }
+
+    private static void save() {
+        try {
+            Files.writeString(file(), savedX + " " + savedY);
+        } catch (IOException e) {
+            System.err.println("[handsonvinery] Não foi possível salvar a posição do livro: " + e.getMessage());
+        }
+    }
 
     /** Põe o livro ao lado esquerdo da estação, sem tampá-la (acompanha a câmera com suavidade). */
     private void layout(int width, int height, float seconds) {
@@ -257,20 +299,73 @@ final class RecipeBook {
         }
         double middle = bottom > top ? (top + bottom) / 2 : height * 0.4;
 
+        load();
+        screenWidth = width;
+        screenHeight = height;
         float targetScale = (float) MathHelper.clamp(Math.min((left - 8) / 152, (height - 16) / 124.0), 0.72, 2.4);
-        float targetX = (float) Math.max(4 + 76 * targetScale, left - 4 - 76 * targetScale);
-        float limit = height - 4 - 61 * targetScale;
-        if (targetX + 76 * targetScale > width / 2f - 86) limit -= 82; // não cobrir o inventário
-        float targetY = (float) Math.max(61 * targetScale + 3, Math.min(middle, limit));
+        boolean custom = savedX >= 0;
+        // sempre à esquerda: a borda direita não passa do começo da estação
+        float edge = (float) left - 2;
+        float half = 76 * targetScale;
+        float targetX = custom ? savedX * width : edge - 2 - half;
+        targetX = MathHelper.clamp(targetX, half + 3, Math.max(half + 3, edge - half));
+        float limit = height - 3 - 61 * targetScale;
+        if (targetX + half > width / 2f - 86) limit -= 82; // não cobrir o inventário
+        float targetY = custom ? savedY * height : (float) middle;
+        targetY = Math.max(61 * targetScale + 3, Math.min(targetY, limit));
 
-        float blend = laidOut ? Math.min(1, seconds * 14) : 1;
+        float blend = laidOut && !dragging ? Math.min(1, seconds * 14) : 1;
         laidOut = true;
         scale += (targetScale - scale) * blend;
         centerX += (targetX - centerX) * blend;
         centerY += (targetY - centerY) * blend;
+
         closedUnit = MathHelper.clamp(height / 60f, 3.5f, 7f);
-        closedX = (float) Math.max(closedUnit * 4, left - closedUnit * 5);
-        closedY = (float) MathHelper.clamp(middle, closedUnit * 6, height - closedUnit * 6 - 4);
+        float closedHalf = closedUnit * 3.6f;
+        float x = custom ? savedX * width : (float) left - closedUnit * 5;
+        closedX = MathHelper.clamp(x, closedHalf, Math.max(closedHalf, edge - closedHalf));
+        float y = custom ? savedY * height : (float) middle;
+        closedY = MathHelper.clamp(y, closedUnit * 6, height - closedUnit * 6);
+    }
+
+    // ---------------------------------------------------------------- arraste
+
+    /** Começo de um clique no livro. Verdadeiro se era nele. */
+    boolean press(double x, double y) {
+        if (!contains(x, y)) return false;
+        pressed = true;
+        dragging = false;
+        pressX = x;
+        pressY = y;
+        gripX = (open ? centerX : closedX) - x;
+        gripY = (open ? centerY : closedY) - y;
+        return true;
+    }
+
+    boolean pressed() {
+        return pressed;
+    }
+
+    void drag(double x, double y) {
+        if (!pressed) return;
+        if (!dragging && Math.hypot(x - pressX, y - pressY) <= 3) return;
+        dragging = true;
+        savedX = (float) MathHelper.clamp((x + gripX) / screenWidth, 0.0, 1.0);
+        savedY = (float) MathHelper.clamp((y + gripY) / screenHeight, 0.0, 1.0);
+    }
+
+    /** Soltar sem arrastar é um clique; arrastando, guarda a posição onde o livro parou. */
+    void release(double x, double y) {
+        if (!pressed) return;
+        pressed = false;
+        if (dragging) {
+            dragging = false;
+            savedX = (open ? centerX : closedX) / screenWidth;
+            savedY = (open ? centerY : closedY) / screenHeight;
+            save();
+        } else {
+            click(x, y);
+        }
     }
 
     private boolean overClosed(double x, double y) {
@@ -366,12 +461,45 @@ final class RecipeBook {
         tooltip = ItemStack.EMPTY;
         tooltipText = null;
 
+        // sobe um pouco e balança quando o mouse entra, como os itens da estação
+        boolean over = contains(mouseX, mouseY) || dragging;
+        if (over && !wasOver) wiggle = now;
+        wasOver = over;
+        hover = MathHelper.clamp(hover + (over ? 1 : -1) * seconds * 9, 0, 1);
+        double since = (now - wiggle) / 1.0e9;
+        float angle = (float) (Math.sin(since * 17) * Math.exp(-since * 5)) * (open ? 1.2f : 7f);
+        float lift = smooth(hover) * (open ? 2f : 3f);
+        float pivotX = open ? centerX : closedX, pivotY = open ? centerY : closedY;
+        // aberto, o contorno só aparece na capa (por onde se arrasta), não sobre as páginas
+        boolean onCover = !open || dragging || Math.abs(mouseX - centerX) > 72 * scale
+                || Math.abs(mouseY - centerY) > 48 * scale;
+
+        MatrixStack matrices = context.getMatrices();
+        matrices.push();
+        matrices.translate(pivotX, pivotY - lift, 0);
+        matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees(angle));
+        matrices.translate(-pivotX, -pivotY, 0);
+        if (over && onCover && openness == (open ? 1 : 0)) glow(context);
         renderModel(context, smooth(openness));
-        if (openness >= 1) renderPages(context, font, mouseX, mouseY);
-        else if (!open && overClosed(mouseX, mouseY)) tooltipText = Text.translatable("handsonvinery.book");
+        if (openness >= 1) renderPages(context, font, over ? mouseX : -999, over ? mouseY : -999);
+        matrices.pop();
+        if (!open && overClosed(mouseX, mouseY) && !dragging) tooltipText = Text.translatable("handsonvinery.book");
 
         if (tooltipText != null) context.drawTooltip(font, tooltipText, mouseX, mouseY);
         else if (!tooltip.isEmpty()) context.drawItemTooltip(font, tooltip, mouseX, mouseY);
+    }
+
+    /** Contorno claro com borda escura em volta da capa. */
+    private void glow(DrawContext context) {
+        float halfWidth = open ? 75 * scale : closedUnit * 3.25f;
+        float halfHeight = open ? 60 * scale : closedUnit * 5f;
+        int x = Math.round(open ? centerX : closedX), y = Math.round(open ? centerY : closedY);
+        int w = Math.round(halfWidth), h = Math.round(halfHeight);
+        context.getMatrices().push();
+        context.getMatrices().translate(0, 0, 5);
+        context.fill(x - w - 3, y - h - 3, x + w + 3, y + h + 3, 0xC0201008);
+        context.fill(x - w - 2, y - h - 2, x + w + 2, y + h + 2, 0xFFFFF4D0);
+        context.getMatrices().pop();
     }
 
     private static float smooth(float t) {

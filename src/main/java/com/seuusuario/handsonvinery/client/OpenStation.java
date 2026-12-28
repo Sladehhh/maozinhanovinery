@@ -93,6 +93,9 @@ public final class OpenStation {
         return at.equals(pos) || (!barrel && at.equals(pos.up()));
     }
 
+    /** Há um bloco onde a tampa ficaria encostada. */
+    boolean sideTaken;
+
     /** Falso se outro bloco apareceu no lugar. */
     boolean valid(World world) {
         BlockState state = world.getBlockState(pos);
