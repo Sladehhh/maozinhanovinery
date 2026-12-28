@@ -316,6 +316,10 @@ public abstract class StationScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (keyCode == GLFW.GLFW_KEY_R) { // abre e fecha o livro de receitas
+            book.toggle();
+            return true;
+        }
         if (keyCode >= GLFW.GLFW_KEY_1 && keyCode <= GLFW.GLFW_KEY_9) {
             selectSlot(keyCode - GLFW.GLFW_KEY_1);
             return true;

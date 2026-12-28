@@ -1,5 +1,6 @@
 package com.seuusuario.handsonvinery.client;
 
+import com.seuusuario.handsonvinery.StationGeometry;
 import com.seuusuario.handsonvinery.VineryBarrelAdapter;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
@@ -42,6 +43,7 @@ final class RecipeBook {
     private static final int WELL_PICKED = 0xFF8A5A2B;
     private static final int PER_PAGE = 12;
     private static final float OPEN_TIME = 0.31f;
+    private static final float TURN_TIME = 0.34f;
 
     /** Ficam lembrados enquanto o jogo estiver aberto. */
     private static boolean open;
@@ -70,6 +72,13 @@ final class RecipeBook {
     private Entry picked;
     private int page;
     private float openness = open ? 1 : 0;
+    /** Folha virando: 1 para frente, -1 para trás, 0 parada. */
+    private int flip;
+    private float flipTime;
+    private int flipFrom;
+    private float shownPick = 1;
+    private long placedAt;
+    private boolean placed;
     private long lastFrame = System.nanoTime();
     // posição na tela, recalculada a cada quadro
     private float scale = 1, centerX, centerY, closedX, closedY, closedUnit = 4;
@@ -233,14 +242,35 @@ final class RecipeBook {
 
     // ---------------------------------------------------------------- tela
 
-    private void layout(int width, int height) {
-        int room = height - 88; // acima do inventário
-        scale = MathHelper.clamp(Math.min((room - 12) / 122f, (width - 16) / 156f), 0.7f, 2.5f);
-        centerX = width / 2f;
-        centerY = Math.max(room / 2f + 2, 61 * scale + 2);
+    private boolean laidOut;
+
+    /** Põe o livro ao lado esquerdo da estação, sem tampá-la (acompanha a câmera com suavidade). */
+    private void layout(int width, int height, float seconds) {
+        double left = width / 2.0, top = height, bottom = 0;
+        for (int i = 0; i < 8; i++) {
+            double[] at = StationCameraManager.projectToScreen(StationGeometry.local(station.pos, station.view,
+                    i & 1, (i >> 1 & 1) * (station.barrel ? 1.0 : 1.6), (i >> 2 & 1) - 0.5));
+            if (at == null) continue;
+            left = Math.min(left, at[0]);
+            top = Math.min(top, at[1]);
+            bottom = Math.max(bottom, at[1]);
+        }
+        double middle = bottom > top ? (top + bottom) / 2 : height * 0.4;
+
+        float targetScale = (float) MathHelper.clamp(Math.min((left - 8) / 152, (height - 16) / 124.0), 0.72, 2.4);
+        float targetX = (float) Math.max(4 + 76 * targetScale, left - 4 - 76 * targetScale);
+        float limit = height - 4 - 61 * targetScale;
+        if (targetX + 76 * targetScale > width / 2f - 86) limit -= 82; // não cobrir o inventário
+        float targetY = (float) Math.max(61 * targetScale + 3, Math.min(middle, limit));
+
+        float blend = laidOut ? Math.min(1, seconds * 14) : 1;
+        laidOut = true;
+        scale += (targetScale - scale) * blend;
+        centerX += (targetX - centerX) * blend;
+        centerY += (targetY - centerY) * blend;
         closedUnit = MathHelper.clamp(height / 60f, 3.5f, 7f);
-        closedX = 8 + closedUnit * 3.2f;
-        closedY = height * 0.4f;
+        closedX = (float) Math.max(closedUnit * 4, left - closedUnit * 5);
+        closedY = (float) MathHelper.clamp(middle, closedUnit * 6, height - closedUnit * 6 - 4);
     }
 
     private boolean overClosed(double x, double y) {
@@ -253,8 +283,9 @@ final class RecipeBook {
         return Math.abs(x - centerX) <= 78 * scale && Math.abs(y - centerY) <= 61 * scale;
     }
 
-    private void toggle() {
+    void toggle() {
         open = !open;
+        flip = 0;
         client().player.playSound(SoundEvents.ITEM_BOOK_PAGE_TURN, 1f, open ? 1f : 0.8f);
     }
 
@@ -262,6 +293,9 @@ final class RecipeBook {
         int pages = Math.max(1, (shown().size() + PER_PAGE - 1) / PER_PAGE);
         int next = MathHelper.clamp(page + direction, 0, pages - 1);
         if (next != page) {
+            flip = direction > 0 ? 1 : -1; // um novo clique recomeça a folha na hora
+            flipFrom = page;
+            flipTime = 0;
             page = next;
             client().player.playSound(SoundEvents.ITEM_BOOK_PAGE_TURN, 0.8f, 1.1f);
         }
@@ -284,7 +318,7 @@ final class RecipeBook {
             return true;
         }
         double ux = (x - centerX) / scale, uy = (y - centerY) / scale + 48;
-        if (ux > 62 && uy < 8) { // fita no canto: fecha
+        if (ux > 60 && uy < 10) { // fita no canto: fecha
             toggle();
         } else if (ux < 0) { // página esquerda
             double gx = ux + 72 - 7, gy = uy - 5;
@@ -292,34 +326,47 @@ final class RecipeBook {
             List<Entry> list = shown();
             int index = page * PER_PAGE + row * 3 + column;
             if (column >= 0 && column < 3 && row >= 0 && row < 4 && index < list.size()) {
-                picked = list.get(index);
-                client().player.playSound(SoundEvents.ITEM_BOOK_PAGE_TURN, 0.5f, 1.4f);
-            } else if (uy >= 79) {
+                if (picked != list.get(index)) {
+                    picked = list.get(index);
+                    shownPick = 0;
+                    placed = false;
+                    client().player.playSound(SoundEvents.ITEM_BOOK_PAGE_TURN, 0.5f, 1.4f);
+                }
+            } else if (uy >= 76) {
                 turn(ux + 72 < 36 ? -1 : 1);
             }
-        } else if (uy >= 78) { // rodapé da página direita
-            if (ux < 16) {
+        } else if (uy >= 76) { // rodapé da página direita
+            if (ux < 17) {
                 onlyReady = !onlyReady;
                 page = 0;
+                flip = 0;
             } else if (picked != null) {
                 Plan plan = plan(picked);
-                if (plan.ready()) plan.slots().forEach(insert::accept);
+                if (plan.ready()) {
+                    plan.slots().forEach(insert::accept);
+                    placed = true;
+                    placedAt = System.nanoTime();
+                }
             }
         }
         return true;
     }
 
     void render(DrawContext context, TextRenderer font, int width, int height, int mouseX, int mouseY) {
-        layout(width, height);
         long now = System.nanoTime();
-        float step = Math.min(0.1f, (now - lastFrame) / 1.0e9f) / OPEN_TIME;
+        float seconds = Math.min(0.1f, (now - lastFrame) / 1.0e9f);
         lastFrame = now;
-        openness = MathHelper.clamp(openness + (open ? step : -step), 0, 1);
+        layout(width, height, seconds);
+        openness = MathHelper.clamp(openness + (open ? 1 : -1) * seconds / OPEN_TIME, 0, 1);
+        shownPick = Math.min(1, shownPick + seconds / 0.16f);
+        if (flip != 0) {
+            flipTime += seconds / TURN_TIME;
+            if (flipTime >= 1) flip = 0;
+        }
         tooltip = ItemStack.EMPTY;
         tooltipText = null;
 
-        float eased = openness * openness * (3 - 2 * openness);
-        renderModel(context, eased);
+        renderModel(context, smooth(openness));
         if (openness >= 1) renderPages(context, font, mouseX, mouseY);
         else if (!open && overClosed(mouseX, mouseY)) tooltipText = Text.translatable("handsonvinery.book");
 
@@ -327,12 +374,16 @@ final class RecipeBook {
         else if (!tooltip.isEmpty()) context.drawItemTooltip(font, tooltip, mouseX, mouseY);
     }
 
+    private static float smooth(float t) {
+        return t * t * (3 - 2 * t);
+    }
+
     /** O livro 3D: fechado mostra a capa; abrindo, gira e se desdobra. */
     private void renderModel(DrawContext context, float t) {
         float unit = MathHelper.lerp(t, closedUnit, 12 * scale); // pixels por unidade do modelo
         MatrixStack matrices = context.getMatrices();
         matrices.push();
-        matrices.translate(MathHelper.lerp(t, closedX, centerX), MathHelper.lerp(t, closedY, centerY), 100);
+        matrices.translate(MathHelper.lerp(t, closedX, centerX), MathHelper.lerp(t, closedY, centerY), 40);
         matrices.scale(unit * 16, unit * 16, unit * 16);
         matrices.translate((1 - t) * 3 / 16f, 0, 0);
         matrices.multiply(RotationAxis.POSITIVE_Y.rotationDegrees(90 * t + (1 - t) * -12));
@@ -352,45 +403,83 @@ final class RecipeBook {
         MatrixStack matrices = context.getMatrices();
         double ux = (mouseX - centerX) / scale, uy = (mouseY - centerY) / scale + 48;
         matrices.push();
-        matrices.translate(centerX, centerY - 48 * scale, 200); // z acima do modelo, abaixo das dicas
+        matrices.translate(centerX, centerY - 48 * scale, 100); // z acima do modelo, abaixo das dicas
         matrices.scale(scale, scale, 1);
-        paper(context, -72, 0, 0, 72, 96, 0);
-        paper(context, 0, 0, 0, 72, 96, 0);
-        context.fill(-1, 0, 1, 96, 0x40503010); // vinco
-        paper(context, 63, 80, 0, 6, 13, -3);   // fita
 
         List<Entry> list = shown();
         int pages = Math.max(1, (list.size() + PER_PAGE - 1) / PER_PAGE);
         page = Math.min(page, pages - 1);
-        for (int i = 0; i < PER_PAGE && page * PER_PAGE + i < list.size(); i++) {
-            Entry entry = list.get(page * PER_PAGE + i);
-            int x = -72 + 7 + i % 3 * 18, y = 5 + i / 3 * 18;
-            if (entry == picked) context.fill(x - 1, y - 1, x + 18, y + 18, WELL_PICKED);
-            context.fill(x, y, x + 17, y + 17, plan(entry).ready() ? WELL_READY : WELL);
-            context.drawItem(entry.output(), x, y);
-            if (ux >= x && ux < x + 17 && uy >= y && uy < y + 17) tooltip = entry.output();
-        }
-        if (page > 0) context.drawText(font, "<", -65, 82, INK, false);
-        if (page < pages - 1) context.drawText(font, ">", -12, 82, INK, false);
-        String number = (page + 1) + "/" + pages;
-        context.drawText(font, number, -36 - font.getWidth(number) / 2, 82, INK, false);
+        boolean still = flip == 0;
+        int under = flip > 0 ? flipFrom : page; // a página esquerda que fica por baixo da folha
 
-        if (picked != null) renderPicked(context, font, ux, uy);
-        context.fill(4, 80, 15, 91, onlyReady ? WELL_PICKED : WELL);
-        context.drawText(font, "✔", 6, 82, onlyReady ? 0xFFFFFFFF : INK, false);
-        if (ux >= 4 && ux < 15 && uy >= 80 && uy < 91) {
-            tooltipText = Text.translatable("handsonvinery.book.only_ready");
+        matrices.push();
+        matrices.translate(-72, 0, 0);
+        paper(context, 0, 0, 0, 72, 96, 0);
+        grid(context, font, list, under, still ? ux + 72 : -1, uy);
+        matrices.pop();
+        paper(context, 0, 0, 0, 72, 96, 0);
+        detail(context, font, still ? ux : -1, uy);
+        context.fill(-1, 0, 1, 96, 0x40503010); // vinco
+        paper(context, 63, 80, 0, 6, 13, -3);   // fita
+
+        if (!still) { // a folha passa de um lado ao outro, achatando-se no meio
+            float e = smooth(flipTime);
+            double angle = Math.PI * (flip > 0 ? e : 1 - e);
+            float width = (float) Math.abs(Math.cos(angle));
+            float lift = (float) Math.sin(angle);
+            boolean right = Math.cos(angle) >= 0;
+            matrices.push();
+            matrices.translate(right ? 0 : -72 * width, -2 * lift, 180);
+            matrices.scale(width, 1 + 0.04f * lift, 1);
+            paper(context, 0, 0, 0, 72, 96, 0);
+            if (right) detail(context, font, -1, uy);
+            else grid(context, font, list, flip > 0 ? page : flipFrom, -1, uy);
+            matrices.translate(0, 0, 170);
+            context.fill(0, 0, 72, 96, (int) (70 * lift) << 24 | 0x402A10);
+            context.fill(right ? 70 : 0, 0, right ? 72 : 2, 96, 0x60402A10); // borda da folha
+            matrices.pop();
         }
         matrices.pop();
     }
 
+    /** Página esquerda (0..72 × 0..96): a grade de receitas. */
+    private void grid(DrawContext context, TextRenderer font, List<Entry> list, int index, double ux, double uy) {
+        int pages = Math.max(1, (list.size() + PER_PAGE - 1) / PER_PAGE);
+        index = MathHelper.clamp(index, 0, pages - 1);
+        for (int i = 0; i < PER_PAGE && index * PER_PAGE + i < list.size(); i++) {
+            Entry entry = list.get(index * PER_PAGE + i);
+            int x = 7 + i % 3 * 18, y = 5 + i / 3 * 18;
+            boolean hover = ux >= x - 0.5 && ux < x + 17.5 && uy >= y - 0.5 && uy < y + 17.5;
+            if (entry == picked) context.fill(x - 1, y - 1, x + 18, y + 18, WELL_PICKED);
+            context.fill(x, y, x + 17, y + 17, plan(entry).ready() ? WELL_READY : WELL);
+            if (hover) context.fill(x, y, x + 17, y + 17, 0x50FFFFFF);
+            context.drawItem(entry.output(), x, hover ? y - 1 : y);
+            if (hover) tooltip = entry.output();
+        }
+        boolean foot = ux >= 0 && ux < 72 && uy >= 76;
+        if (index > 0) context.drawText(font, "<", 7, 82, foot && ux < 36 ? 0xFFC8641E : INK, false);
+        if (index < pages - 1) context.drawText(font, ">", 60, 82, foot && ux >= 36 ? 0xFFC8641E : INK, false);
+        String number = (index + 1) + "/" + pages;
+        context.drawText(font, number, 36 - font.getWidth(number) / 2, 82, INK, false);
+    }
+
+    /** Página direita (0..72 × 0..96): a receita escolhida e os botões. */
+    private void detail(DrawContext context, TextRenderer font, double ux, double uy) {
+        if (picked != null) renderPicked(context, font, ux, uy);
+        boolean overFilter = ux >= 4 && ux < 16 && uy >= 79 && uy < 93;
+        context.fill(4, 80, 15, 92, onlyReady ? WELL_PICKED : overFilter ? 0x405A3C18 : WELL);
+        context.drawText(font, "✔", 6, 82, onlyReady ? 0xFFFFFFFF : INK, false);
+        if (overFilter) tooltipText = Text.translatable("handsonvinery.book.only_ready");
+    }
+
     private void renderPicked(DrawContext context, TextRenderer font, double ux, double uy) {
         Plan plan = plan(picked);
-        context.drawItem(picked.output(), 28, 5);
+        int slide = Math.round((1 - smooth(shownPick)) * 4);
+        context.drawItem(picked.output(), 28, 5 + slide);
         if (ux >= 28 && ux < 44 && uy >= 5 && uy < 21) tooltip = picked.output();
 
         List<OrderedText> lines = font.wrapLines(picked.output().getName(), 64);
-        int y = 24;
+        int y = 24 + slide;
         for (int i = 0; i < Math.min(2, lines.size()); i++, y += 9) {
             context.drawText(font, lines.get(i), 36 - font.getWidth(lines.get(i)) / 2, y, INK, false);
         }
@@ -398,23 +487,26 @@ final class RecipeBook {
 
         for (int n = 0; n < picked.needs().size() && n < 8; n++) {
             Need need = picked.needs().get(n);
-            int x = 3 + n % 4 * 17, top = 48 + n / 4 * 16;
+            int x = 3 + n % 4 * 17, top = 48 + n / 4 * 16 + slide;
             ItemStack stack = icon(need);
             context.fill(x, top, x + 16, top + 16, plan.have()[n] ? WELL_READY : 0x40A03020);
             context.drawItem(stack, x, top);
             if (need.juice() != null) {
                 int step = Math.max(1, PlatformHelper.getMaxFluidIncrease());
                 context.getMatrices().push();
-                context.getMatrices().translate(0, 0, 200);
+                context.getMatrices().translate(0, 0, 160);
                 context.drawText(font, "" + (need.amount() + step - 1) / step, x + 11, top + 9, 0xFFFFFFFF, true);
                 context.getMatrices().pop();
             }
             if (ux >= x && ux < x + 16 && uy >= top && uy < top + 16) tooltip = stack;
         }
 
+        boolean done = placed && System.nanoTime() - placedAt < 900_000_000L;
         boolean ready = plan.ready();
-        context.fill(18, 80, 68, 92, ready ? 0xFF6E8B3A : WELL);
-        Text button = Text.translatable(ready ? "handsonvinery.book.place" : "handsonvinery.book.missing");
-        context.drawText(font, button, 43 - font.getWidth(button) / 2, 82, ready ? 0xFFFFFFFF : INK, false);
+        boolean hover = ready && ux >= 18 && ux < 68 && uy >= 76;
+        context.fill(18, 80, 68, 92, done || ready ? hover ? 0xFF85A847 : 0xFF6E8B3A : WELL);
+        Text button = done ? Text.literal("✔")
+                : Text.translatable(ready ? "handsonvinery.book.place" : "handsonvinery.book.missing");
+        context.drawText(font, button, 43 - font.getWidth(button) / 2, 82, done || ready ? 0xFFFFFFFF : INK, false);
     }
 }
