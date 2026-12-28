@@ -258,6 +258,8 @@ final class RecipeBook {
     private float hover;
     private long wiggle;
     private boolean wasOver;
+    /** Sobe e desce devagar, como se flutuasse (em pixels da tela). */
+    private float bob;
 
     private static Path file() {
         return FabricLoader.getInstance().getConfigDir().resolve("handsonvinery_book.txt");
@@ -302,7 +304,8 @@ final class RecipeBook {
         load();
         screenWidth = width;
         screenHeight = height;
-        float targetScale = (float) MathHelper.clamp(Math.min((left - 8) / 152, (height - 16) / 124.0), 0.72, 2.4);
+        // proporção do Hands-On Delight: aberto, o livro tem cerca de um terço da altura da tela
+        float targetScale = (float) MathHelper.clamp(Math.min(height * 0.0027, (left - 8) / 152), 0.65, 2.0);
         boolean custom = savedX >= 0;
         // sempre à esquerda: a borda direita não passa do começo da estação
         float edge = (float) left - 2;
@@ -374,6 +377,7 @@ final class RecipeBook {
 
     /** O cursor está sobre o livro? Então a estação atrás não reage. */
     boolean contains(double x, double y) {
+        y -= bob;
         if (!open) return overClosed(x, y);
         return Math.abs(x - centerX) <= 78 * scale && Math.abs(y - centerY) <= 61 * scale;
     }
@@ -412,7 +416,7 @@ final class RecipeBook {
             toggle();
             return true;
         }
-        double ux = (x - centerX) / scale, uy = (y - centerY) / scale + 48;
+        double ux = (x - centerX) / scale, uy = (y - bob - centerY) / scale + 48;
         if (ux > 60 && uy < 10) { // fita no canto: fecha
             toggle();
         } else if (ux < 0) { // página esquerda
@@ -470,18 +474,22 @@ final class RecipeBook {
         float angle = (float) (Math.sin(since * 17) * Math.exp(-since * 5)) * (open ? 1.2f : 7f);
         float lift = smooth(hover) * (open ? 2f : 3f);
         float pivotX = open ? centerX : closedX, pivotY = open ? centerY : closedY;
+        // flutuação: duas ondas lentas, uma para a altura e outra para a inclinação
+        double time = now / 1.0e9;
+        bob = (float) Math.sin(time * 2.0) * (open ? 2.2f * scale : closedUnit * 0.55f);
+        float sway = (float) Math.sin(time * 1.3) * (open ? 0.8f : 2.5f);
         // aberto, o contorno só aparece na capa (por onde se arrasta), não sobre as páginas
         boolean onCover = !open || dragging || Math.abs(mouseX - centerX) > 72 * scale
-                || Math.abs(mouseY - centerY) > 48 * scale;
+                || Math.abs(mouseY - bob - centerY) > 48 * scale;
 
         MatrixStack matrices = context.getMatrices();
         matrices.push();
-        matrices.translate(pivotX, pivotY - lift, 0);
-        matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees(angle));
+        matrices.translate(pivotX, pivotY - lift + bob, 0);
+        matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees(angle + sway));
         matrices.translate(-pivotX, -pivotY, 0);
         if (over && onCover && openness == (open ? 1 : 0)) glow(context);
         renderModel(context, smooth(openness));
-        if (openness >= 1) renderPages(context, font, over ? mouseX : -999, over ? mouseY : -999);
+        if (openness >= 1) renderPages(context, font, over ? mouseX : -999, over ? Math.round(mouseY - bob) : -999);
         matrices.pop();
         if (!open && overClosed(mouseX, mouseY) && !dragging) tooltipText = Text.translatable("handsonvinery.book");
 
