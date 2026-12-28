@@ -16,8 +16,6 @@
  "handsonvinery.ferment": "Fermentation",
  "handsonvinery.mashing": "Mashing",
  "handsonvinery.pressing": "Pressing",
- "handsonvinery.blocked": "Free the block above the barrel to open the lid",
- "handsonvinery.standing": "Step off the block to open it",
  "handsonvinery.drink": "Drink (click to take out)",
  "handsonvinery.need_bottle": "You need an empty wine bottle",
  "handsonvinery.no_juice": "Not enough juice for a bottle",
@@ -25,5 +23,9 @@
  "handsonvinery.settings.on": "Mod: Enabled",
  "handsonvinery.settings.off": "Mod: Disabled",
  "handsonvinery.ready": "Wine ready:",
- "handsonvinery.dissolved": "Dissolved:"
+ "handsonvinery.dissolved": "Dissolved:",
+ "handsonvinery.book": "Recipe book",
+ "handsonvinery.book.place": "Fill",
+ "handsonvinery.book.missing": "Missing",
+ "handsonvinery.book.only_ready": "Only what you can make"
 }

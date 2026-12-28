@@ -11,6 +11,11 @@ import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.HorizontalFacingBlock;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.render.model.BakedQuad;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.util.math.random.Random;
 import net.minecraft.client.render.*;
 import net.minecraft.client.render.model.json.ModelTransformationMode;
 import net.minecraft.client.texture.NativeImage;
@@ -28,9 +33,7 @@ import net.minecraft.sound.SoundEvent;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
-import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.*;
-import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 import net.satisfy.vinery.core.block.ApplePressBlock;
 import org.joml.Matrix3f;
@@ -78,6 +81,10 @@ public class HandsOnVineryClient implements ClientModInitializer {
     private static float stirSound;
     private static float boilSound;
     private static World lastWorld;
+    private static ClientPlayerEntity heldPlayer;
+    private static boolean hadNoGravity;
+    private static final Direction[] FACES =
+            {null, Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
     private static int ticks;
 
     /** Item saindo da estação. */
@@ -170,6 +177,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
         MASKS.clear();
         SINKING.clear();
         OPEN.clear();
+        heldPlayer = null;
     }
 
     private static void checkWorld(World world) {
@@ -186,22 +194,11 @@ public class HandsOnVineryClient implements ClientModInitializer {
         BlockState state = client.world.getBlockState(pos);
         boolean barrel = VineryBarrelAdapter.isBarrel(state);
         if (!barrel && !ApplePressAdapter.isPress(state)) return;
-        if (barrel && !client.world.getBlockState(pos.up()).isAir()) {
-            client.player.sendMessage(Text.translatable("handsonvinery.blocked"), true);
-            return;
-        }
         Direction facing = state.get(barrel ? HorizontalFacingBlock.FACING : ApplePressBlock.FACING);
         // a câmera fica do lado em que o jogador está
         Vec3d toPlayer = client.player.getPos().subtract(pos.toCenterPos());
         boolean front = toPlayer.x * facing.getOffsetX() + toPlayer.z * facing.getOffsetZ() >= 0;
         Direction view = front ? facing : facing.getOpposite();
-
-        // em cima do bloco o jogador cairia para dentro dele
-        Box space = new Box(pos).stretch(0, barrel ? 0.2 : 1.2, 0);
-        if (client.player.getY() > pos.getY() + 0.4 && client.player.getBoundingBox().intersects(space)) {
-            client.player.sendMessage(Text.translatable("handsonvinery.standing"), true);
-            return;
-        }
 
         OpenStation old = OPEN.remove(pos);
         if (old != null) old.restore(client.world);
@@ -211,34 +208,124 @@ public class HandsOnVineryClient implements ClientModInitializer {
         station.sound(client, true);
         client.player.swingHand(Hand.MAIN_HAND);
 
-        if (barrel) {
-            BarrelCameraController camera = new BarrelCameraController(pos, view, 1);
-            StationCameraManager.open(new BarrelCameraController(pos, view, room(client, pos, view, camera)));
-            client.setScreen(new BarrelInteractionScreen(station));
-        } else {
-            PressCameraController camera = new PressCameraController(pos, view, 1);
-            StationCameraManager.open(new PressCameraController(pos, view, room(client, pos, view, camera)));
-            client.setScreen(new PressInteractionScreen(station));
+        StationFocus camera = barrel ? new BarrelCameraController(pos, view, 1) : new PressCameraController(pos, view, 1);
+        findGhosts(client.world, station, camera.cameraPos());
+        StationCameraManager.open(camera);
+        client.setScreen(barrel ? new BarrelInteractionScreen(station) : new PressInteractionScreen(station));
+    }
+
+    /** O bloco em cima e o que mais estiver entre a câmera e o interior da estação. */
+    private static void findGhosts(World world, OpenStation station, Vec3d camera) {
+        BlockPos pos = station.pos;
+        consider(world, station, pos.up(station.barrel ? 1 : 2));
+        double[] heights = station.barrel ? new double[]{0.9} : new double[]{0.6, 1.2, 1.8};
+        for (double u : new double[]{0.15, 0.5, 0.85}) {
+            for (double w : new double[]{-0.3, 0.3}) {
+                for (double y : heights) {
+                    Vec3d from = StationGeometry.local(pos, station.view, u, y, w);
+                    Vec3d path = camera.subtract(from);
+                    int steps = (int) (path.length() / 0.15) + 2;
+                    for (int i = 0; i <= steps; i++) {
+                        Vec3d at = from.add(path.multiply((double) i / steps));
+                        consider(world, station, BlockPos.ofFloored(at.x, at.y, at.z));
+                    }
+                }
+            }
         }
     }
 
-    /** Quanto da distância ideal a câmera consegue usar sem entrar numa parede (0,35 a 1). */
-    private static double room(MinecraftClient client, BlockPos pos, Direction view, StationFocus camera) {
-        Vec3d from = StationGeometry.local(pos, view, 0.5, barrelTop(client, pos), 0.55);
-        Vec3d to = camera.cameraPos();
-        var hit = client.world.raycast(new RaycastContext(from, to, RaycastContext.ShapeType.COLLIDER,
-                RaycastContext.FluidHandling.NONE, client.player));
-        if (hit.getType() == HitResult.Type.MISS) return 1;
-        return MathHelper.clamp((from.distanceTo(hit.getPos()) - 0.15) / from.distanceTo(to), 0.35, 1.0);
+    private static void consider(World world, OpenStation station, BlockPos at) {
+        if (station.isOwn(at) || station.ghosts.containsKey(at) || station.ghosts.size() >= 32) return;
+        BlockState state = world.getBlockState(at);
+        if (state.isAir() || !state.getFluidState().isEmpty()) return;
+        station.addGhost(world, at);
     }
 
-    private static double barrelTop(MinecraftClient client, BlockPos pos) {
-        return ApplePressAdapter.isPress(client.world.getBlockState(pos)) ? 1.4 : 1.05;
+    /** O jogador está apoiado em algum bloco que foi escondido? */
+    private static boolean standingOnHidden(ClientPlayerEntity player) {
+        Box feet = player.getBoundingBox().offset(0, -0.1, 0);
+        for (OpenStation station : OPEN.values()) {
+            if (feet.intersects(new Box(station.pos))) return true;
+            if (!station.barrel && feet.intersects(new Box(station.pos.up()))) return true;
+            for (BlockPos at : station.ghosts.keySet()) {
+                if (feet.intersects(new Box(at))) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Sem gravidade enquanto o bloco sob os pés está escondido, para não cair dentro dele. */
+    private static void holdPlayer(MinecraftClient client) {
+        ClientPlayerEntity player = client.player;
+        if (player == null) return;
+        boolean need = standingOnHidden(player);
+        if (need && heldPlayer != player) {
+            heldPlayer = player;
+            hadNoGravity = player.hasNoGravity();
+            player.setNoGravity(true);
+        } else if (!need && heldPlayer == player) {
+            player.setNoGravity(hadNoGravity);
+            heldPlayer = null;
+        }
+        if (need) {
+            Vec3d velocity = player.getVelocity();
+            player.setVelocity(velocity.x, 0, velocity.z);
+        }
+    }
+
+    /** Jogadores e criaturas em cima da estação ficam invisíveis para quem a está usando. */
+    public static boolean hidesEntity(Entity entity) {
+        if (!StationCameraManager.isActive() || OPEN.isEmpty() || !(entity instanceof LivingEntity)) return false;
+        Box box = entity.getBoundingBox();
+        for (OpenStation station : OPEN.values()) {
+            if (box.intersects(new Box(station.pos).stretch(0, 2.5, 0))) return true;
+            for (BlockPos at : station.ghosts.keySet()) {
+                if (box.intersects(new Box(at).stretch(0, 1, 0))) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Os blocos escondidos, quase transparentes. */
+    private static void renderGhosts(MinecraftClient client, World world, OpenStation station, MatrixStack matrices,
+                                     VertexConsumerProvider consumers) {
+        float alpha = 1 - 0.78f * station.lift();
+        VertexConsumer buffer = consumers.getBuffer(
+                RenderLayer.getEntityTranslucent(SpriteAtlasTexture.BLOCK_ATLAS_TEXTURE));
+        for (var entry : station.ghosts.entrySet()) {
+            BlockPos at = entry.getKey();
+            BlockState state = entry.getValue().state();
+            var model = client.getBlockRenderManager().getModel(state);
+            int light = WorldRenderer.getLightmapCoordinates(world, at);
+            matrices.push();
+            matrices.translate(at.getX(), at.getY(), at.getZ());
+            Matrix4f m = matrices.peek().getPositionMatrix();
+            Matrix3f n = matrices.peek().getNormalMatrix();
+            for (Direction face : FACES) {
+                for (BakedQuad quad : model.getQuads(state, face, Random.create(42L))) {
+                    int[] data = quad.getVertexData();
+                    float shade = switch (quad.getFace()) {
+                        case UP -> 1f;
+                        case DOWN -> 0.5f;
+                        case NORTH, SOUTH -> 0.8f;
+                        default -> 0.6f;
+                    };
+                    for (int i = 0; i < 4; i++) { // 8 inteiros por vértice: x, y, z, cor, u, v, luz, normal
+                        int o = i * 8;
+                        vertex(buffer, m, n, Float.intBitsToFloat(data[o]), Float.intBitsToFloat(data[o + 1]),
+                                Float.intBitsToFloat(data[o + 2]), Float.intBitsToFloat(data[o + 4]),
+                                Float.intBitsToFloat(data[o + 5]), shade, shade, shade, alpha, light);
+                    }
+                }
+            }
+            matrices.pop();
+        }
     }
 
     /** Mudanças de bloco só aqui, fora do desenho do mundo. */
     private static void tickStations(MinecraftClient client) {
         if (client.world == null || client.world != lastWorld) return;
+        holdPlayer(client);
         for (Iterator<OpenStation> it = OPEN.values().iterator(); it.hasNext(); ) {
             OpenStation station = it.next();
             if (!station.valid(client.world) || !station.update(client.world)) {
@@ -676,6 +763,9 @@ public class HandsOnVineryClient implements ClientModInitializer {
         }
 
         if (ClientSettings.enabled()) renderClosedPresses(client, world, matrices, consumers, camera);
+        for (OpenStation station : OPEN.values()) { // por último, para o que está atrás aparecer através
+            renderGhosts(client, world, station, matrices, consumers);
+        }
         renderFlying(client, world, matrices, consumers);
         renderPours(client, world, matrices, consumers);
         renderSinking(client, world, matrices, consumers);

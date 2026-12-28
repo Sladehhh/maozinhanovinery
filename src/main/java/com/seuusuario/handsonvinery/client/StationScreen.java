@@ -29,6 +29,7 @@ public abstract class StationScreen extends Screen {
     private double lastAngle;
     private double accumulated;
     private long lastSent;
+    private final RecipeBook book;
     private double pressX, pressY;
     /** Distância entre o graveto e o ponto em que foi agarrado. */
     private double gripX, gripZ;
@@ -37,10 +38,12 @@ public abstract class StationScreen extends Screen {
         super(title);
         this.station = station;
         this.pos = station.pos;
+        this.book = new RecipeBook(station, slot -> send(-1, true, slot, false));
     }
 
     /** Item sob o cursor, ou null. */
     private HandsOnVineryClient.Target pick(double x, double y) {
+        if (book.contains(x, y)) return null;
         HandsOnVineryClient.Target best = null;
         double distance = Double.MAX_VALUE;
         for (var target : HandsOnVineryClient.targets(station)) {
@@ -65,12 +68,16 @@ public abstract class StationScreen extends Screen {
 
     /** Destaca o item ou o graveto sob o mouse. */
     private void hover(double x, double y) {
-        boolean free = heldStack().isEmpty() && !overPanel(x, y);
+        boolean free = heldStack().isEmpty() && !overPanel(x, y) && !book.contains(x, y);
         var target = free && !stirring() ? pick(x, y) : null;
         station.hoverBody = target == null ? null : target.body();
         station.hoverSlot = target == null || target.body() != null ? -1 : target.slot();
         // o graveto continua aceso enquanto é segurado
         station.hoverStick = (gesture && moved) || (free && target == null && HandsOnVineryClient.stickHit(station, x, y));
+    }
+
+    protected boolean overBook(double x, double y) {
+        return book.contains(x, y);
     }
 
     /** Cursor sobre a bebida: clicar retira o que foi dissolvido. */
@@ -178,6 +185,11 @@ public abstract class StationScreen extends Screen {
             }
             return true;
         }
+        if (book.contains(x, y)) {
+            held = -1;
+            if (button == 0) book.click(x, y);
+            return true;
+        }
         if (held >= 0) { // modo clicar-e-clicar; direito coloca 1 e continua segurando
             drop(x, y, button == 0 && hasShiftDown());
             if (button == 0) held = -1;
@@ -263,7 +275,7 @@ public abstract class StationScreen extends Screen {
                 else if (!empty) send(-1, true, hand, hasShiftDown());
                 else if (overDrink(x, y)) send(-1, false, hand, hasShiftDown());
             }
-        } else if (held >= 0 && !overPanel(x, y)) {
+        } else if (held >= 0 && !overPanel(x, y) && !book.contains(x, y)) {
             drop(x, y, hasShiftDown());
             held = -1;
         }
@@ -294,6 +306,10 @@ public abstract class StationScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double amount) {
+        if (book.contains(mouseX, mouseY)) {
+            book.scroll(amount);
+            return true;
+        }
         if (amount != 0) selectSlot(Math.floorMod(client.player.getInventory().selectedSlot - (int) Math.signum(amount), 9));
         return true;
     }
@@ -337,6 +353,7 @@ public abstract class StationScreen extends Screen {
         if (zone >= 0 && items != null && heldStack().isEmpty() && !stirring()) {
             context.drawItemTooltip(textRenderer, items.get(zone), mouseX, mouseY);
         }
+        book.render(context, textRenderer, width, height, mouseX, mouseY);
         drawCursor(context, mouseX, mouseY);
     }
 }

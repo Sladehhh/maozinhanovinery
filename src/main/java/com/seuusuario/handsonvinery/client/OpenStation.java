@@ -3,13 +3,18 @@ package com.seuusuario.handsonvinery.client;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.nbt.NbtCompound;
 import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Um barril ou prensa com a tampa retirada. Enquanto está aberto, o bloco vira ar só no
@@ -53,6 +58,12 @@ public final class OpenStation {
     double level = -1;
     long lastPhysics = System.nanoTime();
 
+    /** Um bloco que atrapalhava a visão: guardado para voltar igual. */
+    record Ghost(BlockState state, NbtCompound data) {}
+
+    /** Blocos em volta escondidos enquanto a estação está aberta (desenhados transparentes). */
+    final Map<BlockPos, Ghost> ghosts = new LinkedHashMap<>();
+
     private BlockState original;
     private BlockState originalUpper;
     final long opened = System.nanoTime();
@@ -72,6 +83,16 @@ public final class OpenStation {
         this.originalUpper = barrel ? null : world.getBlockState(pos.up());
     }
 
+    void addGhost(World world, BlockPos at) {
+        BlockEntity entity = world.getBlockEntity(at);
+        ghosts.put(at.toImmutable(), new Ghost(world.getBlockState(at), entity == null ? null : entity.createNbt()));
+    }
+
+    /** A posição é a da estação (ou a metade de cima da prensa)? */
+    boolean isOwn(BlockPos at) {
+        return at.equals(pos) || (!barrel && at.equals(pos.up()));
+    }
+
     /** Falso se outro bloco apareceu no lugar. */
     boolean valid(World world) {
         BlockState state = world.getBlockState(pos);
@@ -83,6 +104,14 @@ public final class OpenStation {
         if (closed != 0 && restored) return;
         original = hide(world, pos, original);
         if (!barrel) originalUpper = hide(world, pos.up(), originalUpper);
+        for (var entry : ghosts.entrySet()) {
+            Ghost ghost = entry.getValue();
+            BlockState now = world.getBlockState(entry.getKey());
+            if (now.isAir() || !now.isOf(ghost.state().getBlock())) continue;
+            BlockEntity entity = world.getBlockEntity(entry.getKey()); // o servidor pode ter atualizado
+            entry.setValue(new Ghost(now, entity == null ? ghost.data() : entity.createNbt()));
+            world.setBlockState(entry.getKey(), Blocks.AIR.getDefaultState(), FLAGS);
+        }
     }
 
     private static BlockState hide(World world, BlockPos at, BlockState saved) {
@@ -99,6 +128,12 @@ public final class OpenStation {
         if (!barrel && world.getBlockState(pos.up()).isAir()) {
             world.setBlockState(pos.up(), originalUpper, FLAGS);
         }
+        ghosts.forEach((at, ghost) -> {
+            if (!world.getBlockState(at).isAir()) return;
+            world.setBlockState(at, ghost.state(), FLAGS);
+            BlockEntity entity = world.getBlockEntity(at); // placas, baús etc. recuperam os dados
+            if (entity != null && ghost.data() != null) entity.readNbt(ghost.data());
+        });
     }
 
     float modelAngle() {

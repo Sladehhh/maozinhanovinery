@@ -85,7 +85,7 @@ public class BarrelInteractionScreen extends StationScreen {
         }
         drawScreen(context, mouseX, mouseY);
         if (snapshot != null && heldStack().isEmpty() && !stirring() && zoneAt(mouseX, mouseY) < 0
-                && overDrink(mouseX, mouseY) && !HandsOnVineryClient.stickHit(station, mouseX, mouseY)) {
+                && overDrink(mouseX, mouseY) && !overBook(mouseX, mouseY) && !HandsOnVineryClient.stickHit(station, mouseX, mouseY)) {
             drinkTooltip(context, snapshot.items(), snapshot.state().fluid(), mouseX, mouseY);
         }
     }
