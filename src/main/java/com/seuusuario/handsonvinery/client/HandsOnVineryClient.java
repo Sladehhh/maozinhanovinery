@@ -25,6 +25,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.particle.DustParticleEffect;
 import net.minecraft.particle.ItemStackParticleEffect;
 import net.minecraft.particle.ParticleTypes;
+import net.minecraft.recipe.Ingredient;
 import net.minecraft.registry.Registries;
 import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvent;
@@ -34,6 +35,7 @@ import net.minecraft.util.Identifier;
 import net.minecraft.util.math.*;
 import net.minecraft.world.World;
 import net.satisfy.vinery.core.block.ApplePressBlock;
+import net.satisfy.vinery.core.recipe.FermentationBarrelRecipe;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -212,24 +214,36 @@ public class HandsOnVineryClient implements ClientModInitializer {
         client.setScreen(barrel ? new BarrelInteractionScreen(station) : new PressInteractionScreen(station));
     }
 
-    /** Os blocos de cima somem por completo; os dos lados ficam. */
+    /**
+     * Somem os blocos de cima, o bloco em que a câmera fica e o que estiver no caminho da visão
+     * acima da estação. Os vizinhos na mesma altura continuam.
+     */
     private static void findGhosts(World world, OpenStation station, Vec3d camera) {
         BlockPos pos = station.pos;
-        // só o que está em cima: a coluna sobre a estação
         int above = station.barrel ? 1 : 2;
         for (int up = above; up < above + 3; up++) consider(world, station, pos.up(up));
-        double[] heights = station.barrel ? new double[]{0.9} : new double[]{0.6, 1.2, 1.8};
-        for (double u : new double[]{0.15, 0.5, 0.85}) {
-            for (double w : new double[]{-0.3, 0.3}) {
+
+        // a câmera e uma pequena folga em volta dela, para nenhuma face passar rente à lente
+        for (double x = -0.6; x <= 0.6; x += 0.6) {
+            for (double y = -0.6; y <= 0.6; y += 0.6) {
+                for (double z = -0.6; z <= 0.6; z += 0.6) {
+                    consider(world, station, BlockPos.ofFloored(camera.x + x, camera.y + y, camera.z + z));
+                }
+            }
+        }
+
+        // linhas de visão da câmera até vários pontos da estação
+        double[] heights = station.barrel ? new double[]{0.3, 0.9} : new double[]{0.3, 1.0, 1.8};
+        for (double u : new double[]{0.05, 0.5, 0.95}) {
+            for (double w : new double[]{-0.4, 0.0, 0.52}) {
                 for (double y : heights) {
                     Vec3d from = StationGeometry.local(pos, station.view, u, y, w);
                     Vec3d path = camera.subtract(from);
-                    int steps = (int) (path.length() / 0.15) + 2;
+                    int steps = (int) (path.length() / 0.12) + 2;
                     for (int i = 0; i <= steps; i++) {
                         Vec3d at = from.add(path.multiply((double) i / steps));
                         BlockPos found = BlockPos.ofFloored(at.x, at.y, at.z);
-                        // um teto na altura da câmera também conta como "em cima"; os lados ficam
-                        if (found.getY() - pos.getY() >= 3) consider(world, station, found);
+                        if (found.getY() > pos.getY()) consider(world, station, found);
                     }
                 }
             }
@@ -347,14 +361,63 @@ public class HandsOnVineryClient implements ClientModInitializer {
         var snapshot = BARRELS.get(pos);
         if (snapshot == null) return -1;
         if (fill(pos) > 0) return (3 + 9 * Math.max(0.2, fill(pos))) / 16.0;
+        if (!snapshot.items().get(5).isEmpty()) return 8 / 16.0; // vinho pronto
         boolean water = hasDissolved(snapshot.items()) || POURS.stream().anyMatch(p -> p.pos.equals(pos));
         return water ? 7 / 16.0 : -1;
+    }
+
+    private static List<FermentationBarrelRecipe> recipes;
+    private static Object recipeSource;
+
+    /** A receita que o barril está fazendo: mesmo suco e todos os ingredientes presentes. */
+    private static FermentationBarrelRecipe recipeFor(List<ItemStack> items, String juice) {
+        var manager = MinecraftClient.getInstance().world.getRecipeManager();
+        // lista guardada para não percorrer todas as receitas a cada quadro
+        if (manager != recipeSource || recipes == null || recipes.isEmpty()) {
+            recipeSource = manager;
+            recipes = new ArrayList<>();
+            for (var recipe : manager.values()) {
+                if (recipe instanceof FermentationBarrelRecipe barrel) recipes.add(barrel);
+            }
+        }
+        FermentationBarrelRecipe best = null;
+        int bestSize = -1;
+        for (FermentationBarrelRecipe recipe : recipes) {
+            if (!recipe.getJuiceType().equals(juice)) continue;
+            boolean[] used = new boolean[4];
+            boolean matches = true;
+            int size = 0;
+            for (Ingredient ingredient : recipe.getIngredients()) {
+                if (ingredient.isEmpty()) continue;
+                size++;
+                boolean found = false;
+                for (int slot = 1; slot <= 3 && !found; slot++) {
+                    if (!used[slot] && ingredient.test(items.get(slot))) found = used[slot] = true;
+                }
+                matches &= found;
+            }
+            if (matches && size > bestSize) {
+                best = recipe;
+                bestSize = size;
+            }
+        }
+        return best;
     }
 
     private static String drinkColorKey(BlockPos pos) {
         var snapshot = BARRELS.get(pos);
         if (snapshot == null) return "water";
-        if (fill(pos) > 0) return snapshot.state().juice(); // o suco manda na cor
+        var state = snapshot.state();
+        ItemStack done = snapshot.items().get(5);
+        if (fill(pos) > 0) { // o suco vai ganhando a cor do vinho conforme fermenta (mexer acelera)
+            FermentationBarrelRecipe recipe = state.time() > 0 ? recipeFor(snapshot.items(), state.juice()) : null;
+            if (recipe == null) return state.juice();
+            String wine = DrinkColors.key(MinecraftClient.getInstance(),
+                    recipe.getOutput(MinecraftClient.getInstance().world.getRegistryManager()));
+            return DrinkColors.blend(state.juice(), wine, progress(pos, state.time(), state.maxTime()));
+        }
+        // o suco acabou e o vinho está pronto: o barril mostra a cor dele
+        if (!done.isEmpty()) return DrinkColors.key(MinecraftClient.getInstance(), done);
         // barril sem suco: a cor das garrafas que se dissolveram
         List<String> keys = new ArrayList<>();
         for (int slot = 1; slot <= 3; slot++) {
@@ -703,7 +766,7 @@ public class HandsOnVineryClient implements ClientModInitializer {
             // esta rotina roda a cada 3 ticks: a chance cresce conforme fica pronto
             if (world.random.nextFloat() > 0.35f + 0.65f * (ready - 0.75f) * 4) continue;
             double y = pos.getY() + (open != null && open.level > 0 ? open.level + 0.05 : 1.05);
-            float[] c = color(state.juice());
+            float[] c = color(drinkColorKey(pos));
             world.addParticle(ParticleTypes.ENTITY_EFFECT,
                     pos.getX() + 0.5 + (world.random.nextDouble() - 0.5) * 0.6, y,
                     pos.getZ() + 0.5 + (world.random.nextDouble() - 0.5) * 0.6,

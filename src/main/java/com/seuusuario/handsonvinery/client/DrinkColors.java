@@ -118,6 +118,15 @@ final class DrinkColors {
         return FROM_ICON.computeIfAbsent(stack.getItem(), item -> fromIcon(client, stack));
     }
 
+    /** Cor entre duas bebidas: t = 0 é a primeira, 1 é a segunda. */
+    static String blend(String from, String to, float t) {
+        float[] a = of(from), b = of(to);
+        float k = Math.max(0, Math.min(1, t));
+        return hex(Math.round((a[0] + (b[0] - a[0]) * k) * 255) << 16
+                | Math.round((a[1] + (b[1] - a[1]) * k) * 255) << 8
+                | Math.round((a[2] + (b[2] - a[2]) * k) * 255));
+    }
+
     /** Média das chaves dadas (várias garrafas dissolvidas num barril sem suco). */
     static String mix(List<String> keys) {
         float r = 0, g = 0, b = 0;
